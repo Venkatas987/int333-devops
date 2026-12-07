@@ -15,6 +15,10 @@ locals {
     ? var.existing_github_oidc_provider_arn
     : aws_iam_openid_connect_provider.github[0].arn
   ) : ""
+  github_oidc_staging_subs = compact([
+    "repo:${var.github_repo}:environment:staging",
+    var.github_immutable_sub_prefix != "" ? "${var.github_immutable_sub_prefix}:environment:staging" : "",
+  ])
 }
 
 # Create GitHub OIDC identity provider only if one does not already exist in the account.
@@ -81,7 +85,7 @@ data "aws_iam_policy_document" "github_oidc_trust" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repo}:environment:staging"]
+      values   = local.github_oidc_staging_subs
     }
   }
 }

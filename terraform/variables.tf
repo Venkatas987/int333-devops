@@ -67,3 +67,9 @@ variable "existing_github_oidc_provider_arn" {
   type        = string
   default     = ""
 }
+
+variable "github_immutable_sub_prefix" {
+  description = "Optional immutable GitHub OIDC subject prefix (repo:OWNER@OWNER_ID/REPO@REPO_ID) when GitHub use_immutable_subject is enabled."
+  type        = string
+  default     = "repo:Venkatas987@164520934/int333-devops@1397577256"
+}

@@ -40,4 +40,5 @@
   retries: 20
   delay: 15
   changed_when: false   # This is a read-only check; don't count it as a change.
+  when: not ansible_check_mode
   tags: [k3s]

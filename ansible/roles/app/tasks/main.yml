@@ -63,14 +63,27 @@
     - ingress.yaml
   tags: [app]
 
-- name: Render Service manifest with NodePort {{ app_node_port }}
-  ansible.builtin.copy:
-    content: >-
+- name: Render Service manifest facts with NodePort {{ app_node_port }}
+  ansible.builtin.set_fact:
+    app_rendered_service: >-
       {{
         lookup('file', playbook_dir + '/../k8s/service.yaml')
-        | regex_replace('(?m)^(\\s*type:\\s*)\\S+.*$', '\\1NodePort')
-        | regex_replace('(?m)^(\\s*targetPort:\\s*\\S+.*)$', '\\1\n      nodePort: ' + (app_node_port | string))
+        | regex_replace('(?m)^(\s*type:\s*)\S+.*$', '\1NodePort')
+        | regex_replace('(?m)^(\s*targetPort:\s*\S+.*)$', '\1\n      nodePort: ' + (app_node_port | string))
       }}
+  tags: [app]
+
+- name: Verify Service manifest includes NodePort {{ app_node_port }}
+  ansible.builtin.assert:
+    that:
+      - "'type: NodePort' in app_rendered_service"
+      - "('nodePort: ' + (app_node_port | string)) in app_rendered_service"
+    fail_msg: "Failed to patch k8s/service.yaml to NodePort {{ app_node_port }}."
+  tags: [app]
+
+- name: Write rendered Service manifest with NodePort {{ app_node_port }}
+  ansible.builtin.copy:
+    content: "{{ app_rendered_service }}"
     dest: /opt/k8s/service.yaml
     mode: "0644"
   tags: [app]
@@ -87,14 +100,27 @@
       }}
   tags: [app]
 
-- name: Render Deployment manifest with exact image and APP_VERSION
-  ansible.builtin.copy:
-    content: >-
+- name: Render Deployment manifest facts with exact image and APP_VERSION
+  ansible.builtin.set_fact:
+    app_rendered_deployment: >-
       {{
         lookup('file', playbook_dir + '/../k8s/deployment.yaml')
-        | regex_replace('(?m)^(\\s*image:\\s*)\\S+.*$', '\\1' + app_image)
-        | regex_replace('(?ms)(-\\s*name:\\s*APP_VERSION\\s*\\n\\s*value:\\s*)(?:\"[^\"]*\"|\\S+)', '\\1\"' + app_resolved_version + '\"')
+        | regex_replace('(?m)^(\s*image:\s*)\S+.*$', '\1' + app_image)
+        | regex_replace('(?ms)(-\s*name:\s*APP_VERSION\s*\n\s*value:\s*)(?:"[^"]*"|\S+)', '\1"' + app_resolved_version + '"')
       }}
+  tags: [app]
+
+- name: Verify Deployment manifest includes exact image and APP_VERSION
+  ansible.builtin.assert:
+    that:
+      - "('image: ' + app_image) in app_rendered_deployment"
+      - "('value: \"' + app_resolved_version + '\"') in app_rendered_deployment"
+    fail_msg: "Failed to render exact image/APP_VERSION in k8s/deployment.yaml."
+  tags: [app]
+
+- name: Write rendered Deployment manifest with exact image and APP_VERSION
+  ansible.builtin.copy:
+    content: "{{ app_rendered_deployment }}"
     dest: /opt/k8s/deployment.yaml
     mode: "0644"
   tags: [app]
@@ -108,6 +134,7 @@
   failed_when:
     - app_ns_result.rc != 0
     - "'already exists' not in app_ns_result.stderr"
+  when: not ansible_check_mode
   tags: [app]
 
 # ── 5. Apply Service and Deployment manifests atomically ──────────────────────
@@ -118,6 +145,7 @@
     cmd: k3s kubectl apply -n {{ app_namespace }} -f /opt/k8s/service.yaml
   register: app_svc_apply_result
   changed_when: "'created' in app_svc_apply_result.stdout or 'configured' in app_svc_apply_result.stdout"
+  when: not ansible_check_mode
   tags: [app]
 
 - name: Apply Deployment manifest
@@ -125,6 +153,7 @@
     cmd: k3s kubectl apply -n {{ app_namespace }} -f /opt/k8s/deployment.yaml
   register: app_deploy_apply_result
   changed_when: "'created' in app_deploy_apply_result.stdout or 'configured' in app_deploy_apply_result.stdout"
+  when: not ansible_check_mode
   tags: [app]
 
 # ── 6. Wait for rollout + live HTTP smoke verify + auto-rollback on failure ───
@@ -132,6 +161,7 @@
 # a stale/wrong APP_VERSION, the rescue block automatically triggers `kubectl rollout undo`
 # and waits for the previous working ReplicaSet to stabilize.
 - name: Monitor rollout, verify live HTTP health/version, and rollback on failure
+  when: not ansible_check_mode
   tags: [app]
   block:
     - name: Wait for Deployment rollout to complete

@@ -97,7 +97,7 @@
 
 - name: Show puppet apply output
   ansible.builtin.debug:
-    msg: "{{ puppet_agent_result.stdout_lines }}"
+    msg: "{{ puppet_agent_result.stdout_lines | default(['skipped in check mode']) }}"
   tags: [puppet]
 
 # ── 5. Setup periodic drift correction (runs every 30 minutes) ──────────────

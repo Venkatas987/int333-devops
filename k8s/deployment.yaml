@@ -47,6 +47,9 @@ spec:
       imagePullSecrets:
         - name: ghcr-pull
 
+      # Allow active keep-alive requests & kube-proxy endpoints time to drain before exit.
+      terminationGracePeriodSeconds: 30
+
       # Pod-level security: require all containers to run as non-root (node user is UID 1000).
       securityContext:
         runAsNonRoot: true
@@ -59,6 +62,16 @@ spec:
           image: ghcr.io/venkatas987/int333-devops:latest
           ports:
             - containerPort: 3000
+
+          env:
+            - name: APP_VERSION
+              value: "latest"
+
+          # PreStop pauses briefly so kube-proxy removes the endpoint before SIGTERM drains connections.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
 
           # envFrom lets you inject a ConfigMap or Secret as environment variables.
           # The configmap "myapp-config" is optional; remove this block if not used.

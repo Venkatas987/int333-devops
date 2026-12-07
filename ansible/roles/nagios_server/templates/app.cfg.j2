@@ -30,6 +30,39 @@ define command {
     command_line    $USER1$/check_app_health -H $ARG1$ -p $ARG2$ -w 0.5 -c 2
 }
 
+# ── Webhook notification commands & on-call contact ───────────────────────────
+# Delivers CRITICAL, WARNING, UNKNOWN, and RECOVERY alerts via notify_webhook.sh.
+# Webhook URL is loaded securely from /etc/nagios4/webhook.env (never hardcoded here).
+define command {
+    command_name    notify-service-by-webhook
+    command_line    $USER1$/notify_webhook -t "$NOTIFICATIONTYPE$" -H "$HOSTNAME$" -A "$HOSTADDRESS$" -S "$SERVICESTATE$" -D "$SERVICEDESC$" -O "$SERVICEOUTPUT$" -T "$LONGDATETIME$" -e "{{ env_name | default('staging') }}"
+}
+
+define command {
+    command_name    notify-host-by-webhook
+    command_line    $USER1$/notify_webhook -t "$NOTIFICATIONTYPE$" -H "$HOSTNAME$" -A "$HOSTADDRESS$" -S "$HOSTSTATE$" -O "$HOSTOUTPUT$" -T "$LONGDATETIME$" -e "{{ env_name | default('staging') }}"
+}
+
+define contact {
+    contact_name                    webhook_oncall
+    use                             generic-contact
+    alias                           DevOps Webhook On-Call
+    host_notifications_enabled      1
+    service_notifications_enabled   1
+    host_notification_period        24x7
+    service_notification_period     24x7
+    host_notification_options       d,u,r
+    service_notification_options    w,u,c,r
+    host_notification_commands      notify-host-by-webhook
+    service_notification_commands   notify-service-by-webhook
+}
+
+define contactgroup {
+    contactgroup_name   ops_webhook
+    alias               DevOps Webhook Alerts
+    members             webhook_oncall
+}
+
 # ── Host definition ────────────────────────────────────────────────────────────
 # BUG FIX B1: address uses private_ip (set by Terraform via inventory.tpl).
 # hostvars[groups['app'][0]] retrieves the Ansible host variables for app1.
@@ -43,9 +76,11 @@ define host {
     check_interval          5
     retry_interval          1
     check_command           check-host-alive
+    notifications_enabled   1
+    notification_options    d,u,r
     notification_interval   60
     notification_period     24x7
-    contact_groups          admins
+    contact_groups          admins,ops_webhook
 }
 
 # ── Service definitions ────────────────────────────────────────────────────────
@@ -68,9 +103,11 @@ define service {
     max_check_attempts      4
     check_interval          5
     retry_interval          1
+    notifications_enabled   1
+    notification_options    w,u,c,r
     notification_interval   60
     notification_period     24x7
-    contact_groups          admins
+    contact_groups          admins,ops_webhook
 }
 
 # Service 2: SSH
@@ -84,9 +121,11 @@ define service {
     max_check_attempts      4
     check_interval          5
     retry_interval          1
+    notifications_enabled   1
+    notification_options    w,u,c,r
     notification_interval   60
     notification_period     24x7
-    contact_groups          admins
+    contact_groups          admins,ops_webhook
 }
 
 # Service 3: App HTTP /healthz
@@ -101,9 +140,11 @@ define service {
     max_check_attempts      4
     check_interval          5
     retry_interval          1
+    notifications_enabled   1
+    notification_options    w,u,c,r
     notification_interval   60
     notification_period     24x7
-    contact_groups          admins
+    contact_groups          admins,ops_webhook
 }
 
 # Service 4: App response time (uses custom plugin with perfdata)
@@ -118,8 +159,10 @@ define service {
     max_check_attempts      4
     check_interval          5
     retry_interval          1
+    notifications_enabled   1
+    notification_options    w,u,c,r
     notification_interval   60
     notification_period     24x7
-    contact_groups          admins
+    contact_groups          admins,ops_webhook
 }
 

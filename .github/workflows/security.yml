@@ -37,8 +37,8 @@ jobs:
 
     steps:
       - name: Checkout code
-        # D4: Pinned to v4 (major version tag – stable API)
-        uses: actions/checkout@v4
+        # Pinned to commit SHA for supply-chain security (v4).
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Initialize CodeQL
         # Pinned to commit SHA for supply-chain security; Dependabot updates it.
@@ -70,7 +70,7 @@ jobs:
 
     steps:
       - name: Checkout code (with full history for Gitleaks)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # fetch-depth: 0 fetches the entire git history.
           # WHY: Gitleaks must scan all commits, not just the latest.

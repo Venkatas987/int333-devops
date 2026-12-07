@@ -7,7 +7,7 @@
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { handler } = require("../server");
+const { handler, setShuttingDown } = require("../server");
 
 // --------------------------------------------------------------------------
 // Helper: create a lightweight mock of Node's req/res objects so we can
@@ -177,4 +177,37 @@ test("POST /dashboard returns 405 Method Not Allowed and does not crash", () => 
   assert.equal(res.statusCode, 405, "status code should be 405");
   const body = JSON.parse(res.body);
   assert.equal(body.error, "method not allowed");
+});
+
+// --------------------------------------------------------------------------
+// Test 8 – Query strings must be ignored cleanly during URL routing
+// --------------------------------------------------------------------------
+test("routes handle query strings without false 404 errors", () => {
+  for (const path of ["/?v=1", "/healthz?probe=1", "/api/status?t=123", "/dashboard?ref=check"]) {
+    const { req, res } = makeReqRes(path);
+    handler(req, res);
+    assert.equal(res.statusCode, 200, `${path} should return 200`);
+  }
+});
+
+// --------------------------------------------------------------------------
+// Test 9 – Graceful shutdown switches /healthz to 503 shutting_down
+// --------------------------------------------------------------------------
+test("GET /healthz returns 503 during graceful shutdown and restores cleanly", () => {
+  try {
+    setShuttingDown(true);
+    const down = makeReqRes("/healthz");
+    handler(down.req, down.res);
+    assert.equal(down.res.statusCode, 503, "healthz should return 503 when shutting down");
+    assert.equal(down.res.headers["cache-control"], "no-store");
+    assert.deepEqual(JSON.parse(down.res.body), { status: "shutting_down" });
+  } finally {
+    setShuttingDown(false);
+  }
+
+  const up = makeReqRes("/healthz");
+  handler(up.req, up.res);
+  assert.equal(up.res.statusCode, 200, "healthz should return 200 after reset");
+  assert.equal(up.res.headers["cache-control"], "no-store");
+  assert.deepEqual(JSON.parse(up.res.body), { status: "ok" });
 });

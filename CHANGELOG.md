@@ -4,6 +4,73 @@ All changes made by the AI agent (Antigravity) to build and finalize this reposi
 
 ---
 
+## [1.5.0] — 2026-12-07
+
+### Fixed & Verified (Final Phase — Live Docker, Kind Kubernetes, Trivy, Terraform Plan & Full Alert Matrix)
+- **Container Security Hardening (`Dockerfile`)**: Added `apk upgrade --no-cache` to runtime stage to patch 7 upstream Alpine HIGH CVEs (`busybox`, `busybox-binsh`, `ssl_client`, `libcrypto3`, `libssl3`), bringing `trivy image --exit-code 1 --severity CRITICAL,HIGH` to **0 vulnerabilities**.
+- **Atomic Kubernetes Deployments & Zero-Downtime Rolling Updates (`k8s/deployment.yaml`, `scripts/k8s_deploy_and_verify.sh`, `ansible/roles/app/tasks/main.yml`)**:
+  - Updated `scripts/k8s_deploy_and_verify.sh` and `ansible/roles/app/tasks/main.yml` to render `image`, `APP_VERSION`, and `NodePort` into `deployment.yaml` and `service.yaml` prior to `kubectl apply`, eliminating transient `ClusterIP` NodePort resets (`non_200` polling drops during rollout reduced from 4 to **0/86**) and eliminating spurious `:latest` intermediate ReplicaSet revisions before `kubectl rollout undo`.
+  - Increased `lifecycle.preStop` sleep to `5s` inside `k8s/deployment.yaml` (`terminationGracePeriodSeconds: 30`) so kube-proxy removes terminating endpoints cleanly before `SIGTERM`.
+  - Validated all 4 manifests with `kubeconform -strict -summary -cache ~/.cache/kubeconform` (`Valid: 4, Invalid: 0, Errors: 0`) and updated `Makefile`, `scripts/run_checks.sh`, and `scripts/run_all_c3_c8.sh` to reuse `~/.cache/kubeconform`.
+- **AWS Security Group Description Compatibility (`terraform/main.tf`)**: Replaced `->` with `to` in `"App NodePort from within SG (monitor to app)"` after live AWS `terraform plan` flagged `>` as disallowed in EC2 security group descriptions; verified real AWS `terraform plan` (`Plan: 5 to add, 0 to change, 0 to destroy`).
+- **Expanded Nagios Alert & Test Coverage (`scripts/test_nagios_alerts.sh`, `scripts/test_jammy_inner.sh`)**:
+  - Extended `scripts/test_nagios_alerts.sh` Layer 1 (7/7 cases: missing URL fallback, `200` CRITICAL, `200` WARNING, `200` RECOVERY, `200` HOST DOWN/UP, `500` fail, `000` unreachable) and Layer 2 (real local Nagios Core 4.4.6 daemon triggering `CRITICAL`, `RECOVERY`, `HOST DOWN`, and `HOST UP` webhook notifications).
+  - Replaced `"ChangeMe123!"` inside `scripts/test_jammy_inner.sh` with a runtime-generated value (`nagios_test_secret`).
+
+---
+
+## [1.4.0] — 2026-12-07
+
+### Added & Verified (Increment 3 — Nagios Real-Time Webhook Alerting & End-to-End Audit)
+- **Secure Nagios Webhook Notifier (`nagios/plugins/notify_webhook.sh`)**:
+  - Added reusable Bash alerting script supporting Slack, Discord (`content` compatibility), and generic HTTPS JSON webhook payloads for CRITICAL, WARNING, UNKNOWN, and RECOVERY states (plus Host DOWN/UP alerts).
+  - Reads `NAGIOS_WEBHOOK_URL`, `NAGIOS_ALERT_LOG`, and `NAGIOS_ENV` from `/etc/nagios4/webhook.env` (via strict key-allowlist parser, zero arbitrary `source`/`eval`) or process environment/CLI flags with zero hardcoded credentials or tokens.
+  - Redacts secret webhook URL paths in logs (`https://host/***`), retries transient HTTP failures cleanly, exits non-zero on webhook errors, and writes structured single-line audit events to `/var/log/nagios4/alerts.jsonl` (`local_log_only` fallback when no webhook is configured).
+- **Nagios Contact, Notification & Role Wiring (`ansible/roles/nagios_server/`, `ansible/group_vars/all.yml`)**:
+  - Defined `notify-service-by-webhook`, `notify-host-by-webhook`, contact `webhook_oncall`, and contact group `ops_webhook` in `app.cfg.j2`, and wired `contact_groups admins,ops_webhook`, `notifications_enabled 1`, `notification_options w,u,c,r` (and host `d,u,r`) across all monitored resources without breaking Debian's default `admins` group.
+  - Added `webhook.env.j2` (`0640 root:nagios`, `no_log: true`), idempotent `/var/log/nagios4/alerts.jsonl` creation (`force: false`), `python3` package installation, and `enable_notifications=1` / `log_notifications=1` enforcement in `/etc/nagios4/nagios.cfg`, validated before service restarts with `nagios4 -v` and `apache2ctl configtest`.
+- **Alerting Verification Suite & CI Integration (`scripts/test_nagios_alerts.sh`, `.github/workflows/infra.yml`)**:
+  - Added two-layer verification script testing HTTP 200 CRITICAL/RECOVERY delivery, secret URL redaction, missing-webhook JSONL fallback, HTTP 500 failure, unreachable endpoint (`000`), and isolated local Nagios 4 daemon (`nagios4 -v` with 0 warnings / 0 errors plus real CRITICAL and RECOVERY webhook notifications triggered against a managed `node server.js` outage/recovery).
+  - Updated `scripts/test_nagios_live_inner.sh`, `scripts/test_jammy_inner.sh`, `.github/workflows/infra.yml`, `README.md`, `ARCHITECTURE.md`, and `docs/AWS_RUNBOOK.md`.
+
+---
+
+## [1.3.0] — 2026-12-07
+
+### Added & Improved (Increment 2 — Automated CI/CD Deployment, Smoke Verification & Rollback)
+- **Unified Rollout, Health/Version Verification & Auto-Rollback (`scripts/k8s_deploy_and_verify.sh`, `scripts/ci_deploy.sh`)**:
+  - Added `scripts/k8s_deploy_and_verify.sh` to apply manifests idempotently, preserve `NodePort 30080` via merge-patch, deploy immutable `@sha256:...` digests alongside `APP_VERSION`, wait for `kubectl rollout status`, verify live HTTP `/healthz` (`200`, `status=ok`) and `/api/status` (`version == APP_VERSION`), and execute verified automatic `kubectl rollout undo` (plus rollback stabilization and restored `/healthz` verification) on rollout or smoke-test failures.
+  - Added `scripts/ci_deploy.sh` unifying SSH-to-k3s deployment (`ENABLE_SSH_DEPLOY=true`, `APP_HOST`, `SSH_PRIVATE_KEY`, optional `SSH_KNOWN_HOSTS` — keeping Kubernetes port `6443` closed) and direct `KUBE_CONFIG_B64` cluster deployment without duplicating job logic across `deploy-staging` and `deploy-production`.
+  - Added `scripts/test_cd_rollback.sh` exercising 3 local end-to-end deployment/rollback scenarios against live Node.js HTTP processes and a stateful mock `kubectl` shim (`3/3` passed).
+- **CI/CD Workflow Hardening & Schema Gate (`.github/workflows/ci-cd.yml`, `.github/workflows/infra.yml`, `.github/workflows/security.yml`)**:
+  - Resolved `app-version` in the `build` job (`v*` release tag on tags or `sha-<short>` on branch pushes) and propagated both `@sha256:...` digest and `app-version` into `deploy-staging` and `deploy-production`.
+  - Pinned all remaining third-party GitHub Actions (`actions/checkout`, `actions/setup-node`, `docker/setup-buildx-action`, `docker/login-action`, `docker/metadata-action`, `docker/build-push-action`, `azure/setup-kubectl`, `hashicorp/setup-terraform`) to verified 40-character commit SHAs across all three workflows and added explicit least-privilege job `permissions`.
+  - Added `kubernetes` job to `infra.yml` running SHA256-verified `kubeconform` `v0.6.7` (`-strict -summary -verbose k8s/`), updated path triggers (`k8s/**`, CD scripts), and extended `nagios-plugin` ShellCheck + CD rollback simulation checks.
+- **Ansible App Role Smoke Verification & Digest Version Support (`ansible/group_vars/all.yml`, `ansible/roles/app/tasks/main.yml`)**:
+  - Added optional `app_version` variable and `app_resolved_version` resolution supporting both `:tag` and `@sha256:...` digests cleanly.
+  - Added post-rollout `ansible.builtin.uri` `/healthz` and `/api/status` version checks inside the `block`/`rescue` handler plus `kubectl rollout status` rollback stabilization wait.
+  - Updated documentation in `README.md`, `ARCHITECTURE.md`, and `docs/AWS_RUNBOOK.md`.
+
+---
+
+## [1.2.0] — 2026-12-07
+
+### Fixed (Increment 1 — Reliability & Bug Fixes)
+- **Terraform (`terraform/main.tf`)**: Replaced non-ASCII arrow (`→`) with ASCII (`->`) in the monitoring-to-app security group rule description to ensure clean cross-platform Terraform encoding and state diff readability.
+- **Ansible Callback Compatibility (`ansible/ansible.cfg`)**: Migrated removed `stdout_callback = yaml` to `stdout_callback = ansible.builtin.default` with `callback_result_format = yaml` for Ansible core >=2.13 / 2.21 compatibility.
+- **Ansible App Role Shell & Idempotency (`ansible/roles/app/tasks/main.yml`)**: Switched `Create GHCR image pull secret` from `ansible.builtin.command` (which failed on shell pipes) to `ansible.builtin.shell` with `executable: /bin/bash` and `set -o pipefail`; added `app_*` registered outputs and output-based `changed_when` checks on Deployment apply, Service apply, image update, `APP_VERSION` update, and NodePort patch tasks; fixed `ansible-lint` `production` profile `var-naming` findings (`0 failure(s), 0 warning(s)`).
+- **Nagios Credentials & Apache Access Fix (`ansible/group_vars/all.yml`, `ansible/roles/nagios_server/tasks/main.yml`, `ansible/roles/nagios_server/templates/nagios4-cgi.conf.j2`)**:
+  - Removed the hardcoded `"ChangeMe123!"` default; now reads `NAGIOS_ADMIN_PASSWORD` from environment (or Ansible Vault) and asserts length >= 8 and non-default as the first fail-fast task before package installation.
+  - Replaced shell `htdigest` generation with idempotent Ansible `copy` using Jinja2 `hash('md5')` and `no_log: true`.
+  - Enabled Nagios CGI internal authentication (`use_authentication=1` + `authorized_for_*`) in `/etc/nagios4/cgi.cfg` and added `nagios4-cgi.conf.j2` to remove Debian's local-IP-only `403` restriction while enforcing HTTP Digest Auth across `<DirectoryMatch>`.
+  - Added `creates: /etc/apache2/conf-enabled/nagios4-cgi.conf` on `a2enconf` and added `nagios4 -v /etc/nagios4/nagios.cfg`, `apache2ctl configtest`, and `meta: flush_handlers` prior to service restarts so invalid config never restarts live daemons.
+- **Application Query-String Routing & Graceful Shutdown (`server.js`, `test/server.test.js`, `k8s/deployment.yaml`)**:
+  - Normalized request paths with `(req.url || "/").split("?")[0]` so `/healthz?probe=1`, `/dashboard?...`, and `/api/status?...` route cleanly instead of returning HTTP `404`.
+  - Added `SIGTERM`/`SIGINT` graceful shutdown state (`shuttingDown` + `setShuttingDown()`) returning HTTP `503` `{"status":"shutting_down"}` on `/healthz`, single-line structured JSON request/lifecycle logging, `terminationGracePeriodSeconds: 30`, default `APP_VERSION` env var, and `lifecycle.preStop` `sleep 3` hook in `k8s/deployment.yaml`.
+  - Added unit tests 8 and 9 in `test/server.test.js` (`9/9` passing) and updated documentation in `README.md`, `docs/AWS_RUNBOOK.md`, and `scripts/run_checks.sh`.
+
+---
+
 ## [1.1.0] — 2026-11-08
 
 ### Added

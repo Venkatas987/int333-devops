@@ -11,6 +11,9 @@
 # Replace OWNER/REPO with your lowercase GitHub username/repository name.
 # This is updated by the CI pipeline: --extra-vars "app_image=ghcr.io/.../...:sha-abc123"
 app_image: "ghcr.io/venkatas987/int333-devops:latest"
+# Optional explicit version string pushed by CI (e.g. v1.2.3 or sha-abc1234).
+# When omitted, derived cleanly from :tag (or short sha256 digest when using @sha256:...).
+app_version: ""
 
 # Environment name (staging/production). Set by Terraform workspace via inventory.tpl.
 env_name: "staging"
@@ -25,8 +28,13 @@ app_node_port: 30080
 # ── Nagios ────────────────────────────────────────────────────────────────────
 nagios_admin_user: "nagiosadmin"
 
-# IMPORTANT: Replace this placeholder with a real password.
-# Encrypt it with Ansible Vault before committing:
-#   ansible-vault encrypt_string 'YourRealPassword' --name nagios_admin_password
-# Then run: ansible-playbook site.yml --ask-vault-pass
-nagios_admin_password: "ChangeMe123!"  # <-- Replace and encrypt with Vault!
+# Never hardcode passwords in version control.
+# Export NAGIOS_ADMIN_PASSWORD in your environment or pass an Ansible Vault file:
+#   ansible-vault encrypt_string 'YourStrongPass' --name nagios_admin_password
+#   ansible-playbook site.yml --ask-vault-pass
+nagios_admin_password: "{{ lookup('env', 'NAGIOS_ADMIN_PASSWORD') | default('', true) }}"
+
+# Optional real-time webhook URL (Slack, Discord, or generic HTTPS JSON webhook).
+# Never commit real webhook tokens; export NAGIOS_WEBHOOK_URL or set via Ansible Vault.
+nagios_webhook_url: "{{ lookup('env', 'NAGIOS_WEBHOOK_URL') | default('', true) }}"
+nagios_alert_log_file: "/var/log/nagios4/alerts.jsonl"

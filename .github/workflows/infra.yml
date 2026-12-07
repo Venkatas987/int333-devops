@@ -9,7 +9,8 @@
 #   terraform    – format check, init (no backend), validate, Trivy config scan
 #   ansible      – install ansible-lint and check the main playbook
 #   puppet       – install puppet + puppet-lint and validate the manifests
-#   nagios-plugin – shellcheck on the custom Bash plugin
+#   kubernetes    – kubeconform strict schema validation on k8s manifests
+#   nagios-plugin – shellcheck on custom Nagios plugin and CD deployment scripts
 
 name: Infrastructure Validation
 
@@ -20,6 +21,11 @@ on:
       - "ansible/**"
       - "puppet/**"
       - "nagios/**"
+      - "k8s/**"
+      - "scripts/k8s_deploy_and_verify.sh"
+      - "scripts/ci_deploy.sh"
+      - "scripts/test_cd_rollback.sh"
+      - "scripts/test_nagios_alerts.sh"
       - ".github/workflows/infra.yml"
   pull_request:
     paths:
@@ -27,6 +33,11 @@ on:
       - "ansible/**"
       - "puppet/**"
       - "nagios/**"
+      - "k8s/**"
+      - "scripts/k8s_deploy_and_verify.sh"
+      - "scripts/ci_deploy.sh"
+      - "scripts/test_cd_rollback.sh"
+      - "scripts/test_nagios_alerts.sh"
 
 jobs:
   # ──────────────────────────────────────────────────────────────────────────
@@ -45,10 +56,10 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with:
           terraform_version: "~1.6"
 
@@ -83,7 +94,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Ansible and ansible-lint
         run: pip install ansible ansible-lint
@@ -104,7 +115,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Puppet and puppet-lint
         run: |
@@ -117,19 +128,47 @@ jobs:
         run: puppet-lint puppet/
 
   # ──────────────────────────────────────────────────────────────────────────
-  # Nagios plugin validation
-  # WHY: shellcheck finds common Bash mistakes (unquoted variables, word splitting,
-  # incorrect exit codes) before the plugin is deployed to the monitoring server.
+  # Kubernetes manifests validation
   # ──────────────────────────────────────────────────────────────────────────
-  nagios-plugin:
-    name: Nagios Plugin ShellCheck
+  kubernetes:
+    name: Kubernetes Manifests Validate
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install kubeconform (checksum verified)
+        run: |
+          KUBECONFORM_VERSION="v0.6.7"
+          KUBECONFORM_SHA256="95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73"
+          curl -fsSL -o /tmp/kubeconform-linux-amd64.tar.gz \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  /tmp/kubeconform-linux-amd64.tar.gz" | sha256sum -c -
+          sudo tar -xzf /tmp/kubeconform-linux-amd64.tar.gz -C /usr/local/bin kubeconform
+
+      - name: Validate Kubernetes manifests (strict)
+        run: kubeconform -strict -summary -verbose k8s/
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # Nagios plugin & CD scripts validation
+  # WHY: shellcheck finds common Bash mistakes (unquoted variables, word splitting,
+  # incorrect exit codes) before scripts are deployed.
+  # ──────────────────────────────────────────────────────────────────────────
+  nagios-plugin:
+    name: Nagios Plugin & Scripts ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
 
-      - name: Run shellcheck on Nagios plugin
-        run: shellcheck nagios/plugins/check_app_health.sh
+      - name: Run shellcheck on Nagios plugins and CD scripts
+        run: shellcheck nagios/plugins/check_app_health.sh nagios/plugins/notify_webhook.sh scripts/k8s_deploy_and_verify.sh scripts/ci_deploy.sh scripts/test_cd_rollback.sh scripts/test_nagios_alerts.sh
+
+      - name: Run CD rollout and rollback simulation tests
+        run: bash scripts/test_cd_rollback.sh
+
+      - name: Run Nagios webhook alerting tests
+        run: bash scripts/test_nagios_alerts.sh

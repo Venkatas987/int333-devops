@@ -4,6 +4,24 @@ All changes made by the AI agent (Antigravity) to build and finalize this reposi
 
 ---
 
+## [1.6.0] — 2026-12-07
+
+### Live AWS Staging Integration, PR #15 / PR #16 Merges & Final Verification
+- **GitHub PR Merges & Runner Validation (`.github/workflows/*.yml`, `scripts/ci_deploy.sh`, `scripts/test_plugin.sh`)**:
+  - Resolved ShellCheck v0.11.0 `SC2329` on `ubuntu-26.04` runners in `scripts/ci_deploy.sh` (replaced one-line `cleanup()` with inline `trap` and removed `exec` so `KUBE_CONFIG_B64` temp directories clean up on exit) and `scripts/test_plugin.sh`.
+  - Merged PR #15 into `main` (`186d977`) with all `CI / CD`, `Infrastructure Validation`, and `Security Scans` (`CodeQL` + `Gitleaks`) passing.
+- **Live Ansible Fixes (`ansible/ansible.cfg`, `ansible/roles/{app,k3s,puppet_agent}/tasks/main.yml`, PR #16 → `main@ff8c083`)**:
+  - Moved `become = True` under `[privilege_escalation]` in `ansible/ansible.cfg` (prevented unprivileged `ubuntu` execution under `ansible-core` 2.21).
+  - Replaced double-escaped regex patterns (`\\s`, `\\1`) inside Jinja `>-` block scalars in `ansible/roles/app/tasks/main.yml` with single-backslash patterns and fail-fast `ansible.builtin.assert` checks verifying rendered `NodePort`, image digest, and `APP_VERSION`.
+  - Added `not ansible_check_mode` guards for runtime `k3s`/HTTP checks and safe defaults for `puppet_agent_result.stdout_lines` so full `--check` dry runs finish cleanly.
+  - Merged PR #16 into `main` (`ff8c083`) and confirmed `CI / CD` (`Run 47851986830`), `Infrastructure Validation` (`Run 47851987012`), `Security Scans` (`Run 47851986842`), and GHCR digest `sha256:fefa2826361916d5a0748705658723b19abd2853507f6d549f530c7d29e87e3f` (`latest`, `sha-ff8c083`).
+- **Live AWS `eu-north-1` Verification & Documentation (`README.md`, `ARCHITECTURE.md`, `docs/AWS_RUNBOOK.md`)**:
+  - Executed gated in-place Terraform SG update (`Plan: 0 to add, 1 to change, 0 to destroy` on `sg-0effad817eb4b9e6d`), preserved local `staging` state (`serial=18`), kept port `6443` and SSH `0.0.0.0/0` closed, and left unrelated `puppet-master` untouched.
+  - Verified live `site.yml` run, k3s `2/2` Ready pods (`sha-ff8c083`), `47/47` zero-downtime rolling update, failed-image rollback (`kubectl rollout undo`), Puppet `8.10.0` drift restoration (`RC1=0` → `RC2=2` → `RC3=0`), Nagios Core `CRITICAL`/`RECOVERY`/`HOST DOWN`/`HOST UP` notifications + `/var/log/nagios4/alerts.jsonl` (`local_log_only`), and Trivy `0` HIGH/CRITICAL CVEs on `@sha256:fefa2826...`.
+  - Updated documentation with live evidence, AWS cost protection guardrails (`$5`, `$10`, `$15` budget alerts), and secure GitHub-to-AWS CD option evaluation (AWS SSM + OIDC recommended over dynamic-IP SSH).
+
+---
+
 ## [1.5.0] — 2026-12-07
 
 ### Fixed & Verified (Final Phase — Live Docker, Kind Kubernetes, Trivy, Terraform Plan & Full Alert Matrix)

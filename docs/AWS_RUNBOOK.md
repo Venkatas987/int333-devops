@@ -159,16 +159,39 @@ rm -f ansible/inventory/hosts.ini
 | **2. Self-Hosted Runner in VPC** (`mon1` `t3.micro` → `app1` private IP) | Medium — zero public `22`/`6443`, relies on SG `self=true`; requires strict environment isolation on public repos | **$0** on existing `mon1` | Low (register runner strictly scoped to protected `staging` env) | Medium (`mon1` `t3.micro` has ~914 MB RAM alongside Nagios/Apache/Puppet — keep builds on `ubuntu-latest`) | Viable fallback if runner restricted strictly to post-merge deploy job |
 | **3. Existing SSH CD (`scripts/ci_deploy.sh`)** | High when host/IP restricted (`SSH_KNOWN_HOSTS` strict check, `6443` closed); unsuitable for dynamic GitHub-hosted runner IPs without `0.0.0.0/0` or VPN/bastion | **$0** | Already implemented & tested | Low with dynamic hosted-runner IPs unless tunneled | Keep `ENABLE_SSH_DEPLOY` disabled until Bastion/VPN or Option 1 is adopted |
 
-### Webhook Status (`NAGIOS_WEBHOOK_URL`)
+### Webhook Status & Slack/Discord Configuration (`NAGIOS_WEBHOOK_URL`)
 
 - External Slack/Discord webhooks remain intentionally **disabled** (`NAGIOS_WEBHOOK_URL=` empty in `/etc/nagios4/webhook.env`, `0640 root:nagios`).
-- `notify_webhook` writes structured audit events cleanly to `/var/log/nagios4/alerts.jsonl` (`delivery: "local_log_only"`). To enable external alerting later without modifying code, set `NAGIOS_WEBHOOK_URL` in `/etc/nagios4/webhook.env` (via Ansible Vault/env) and restart `nagios4`.
+- `notify_webhook` writes structured audit events cleanly to `/var/log/nagios4/alerts.jsonl` (`delivery: "local_log_only"`). Webhook delivery failures never stop Nagios monitoring checks.
+- **How to Enable Slack or Discord Webhooks Later (Without Committing Secrets to Git):**
+  1. Generate an Incoming Webhook URL in Slack (`https://hooks.slack.com/services/...`) or Discord (`https://discord.com/api/webhooks/...`). Note that `nagios/plugins/notify_webhook.sh` auto-detects Discord URLs and formats `{"content": ...}` JSON payloads safely while redacting webhook tokens in logs.
+  2. Export the secret cleanly at runtime before running Ansible (or store via Ansible Vault):
+     ```bash
+     export NAGIOS_ADMIN_PASSWORD="<strong-unique-password>"
+     export NAGIOS_WEBHOOK_URL="<your-slack-or-discord-webhook-url>"
+     cd ~/int333_check/ansible
+     ansible-playbook -i inventory/hosts.ini site.yml --tags nagios
+     ```
+  3. Or update `/etc/nagios4/webhook.env` directly on `mon1` (`0640 root:nagios`), keep line `NAGIOS_WEBHOOK_URL=<url>`, and run:
+     ```bash
+     sudo nagios4 -v /etc/nagios4/nagios.cfg && sudo systemctl restart nagios4
+     ```
+  4. Send one authorized test notification and verify `http_status: 200` (Slack) or `204` (Discord) with URL masking in `/var/log/nagios4/alerts.jsonl`.
 
-### AWS Cost Protection & Post-Presentation Savings
+### AWS Cost Protection, Manual Budget Setup (`$5`, `$10`, `$15`) & Savings
 
-- **Billing & Credit Risk Note:** Promotional credits only cover eligible usage up to their remaining balance and expiration date. Never assume an absent/unverified payment method prevents additional charges or billing accrual once remaining credits (`~$11.62` estimate) are exhausted.
-- **Configured `eu-north-1` Workloads:** `devops-proj-staging-app` (`t3.small`, `20 GiB gp3`) + `devops-proj-staging-monitor` (`t3.micro`, `20 GiB gp3`); `puppet-master` (`t3.micro`, `8 GiB gp3`) is unrelated pre-existing infrastructure (`do not modify`). (Note: IAM `user/Kavish` currently lacks `ce:GetCostAndUsage` and `budgets:ViewBudget`; configure budgets from the AWS Billing/root account or after granting Billing permissions.)
-- **Recommended AWS Budgets Alerts:** Create **3 cost alerts** at **$5**, **$10**, and **$15** (Actual + Forecasted thresholds, notifying email) so spend is caught before exhausting remaining promotional credits.
+- **Billing & Credit Risk Note:** Promotional credits only cover eligible usage up to their remaining balance and expiration date (`$120.00` issued, `$108.38` used, `~$11.62` remaining estimate, `$9.28` Dec MTD, `$48.09` est. Dec total). Never assume an absent/unverified payment method stops charges or future bills.
+- **Configured `eu-north-1` Workloads:** `devops-proj-staging-app` (`t3.small`, `20 GiB gp3`) + `devops-proj-staging-monitor` (`t3.micro`, `20 GiB gp3`); `puppet-master` (`t3.micro`, `8 GiB gp3`) is unrelated pre-existing infrastructure (`do not modify`).
+- **Missing IAM Permissions Observed on `user/Kavish`:** `budgets:ViewBudget`, `budgets:ModifyBudget`, `ce:GetCostAndUsage`, `account:GetAlternateContact`, `account:GetContactInformation`.
+- **Step-by-Step AWS Console Budget Creation (`$5`, `$10`, `$15` Monthly Thresholds):**
+  1. Sign in as the **AWS Account Root user** (or IAM user granted Billing access + `budgets:ViewBudget`/`budgets:ModifyBudget`). Ensure **IAM user/role access to Billing** is enabled under *Account Settings* if delegating.
+  2. Navigate to **AWS Billing and Cost Management → Cost Management → Budgets** (`us-east-1` global billing console) and verify existing budgets to avoid duplicates.
+  3. Click **Create budget → Customize (advanced) → Cost budget → Next**:
+     - Repeat cleanly for **3 monthly recurring budgets**:
+       - `int333-monthly-5usd`: Period `Monthly`, Budgeting method `Fixed`, Budgeted amount **`$5.00`**, Alert thresholds **`80%` Actual** and **`100%` Actual / `100%` Forecasted** → email recipient: your verified billing contact email.
+       - `int333-monthly-10usd`: Budgeted amount **`$10.00`**, Alert threshold **`100%` Actual** & **`100%` Forecasted** → verified billing contact email.
+       - `int333-monthly-15usd`: Budgeted amount **`$15.00`**, Alert threshold **`100%` Actual** & **`100%` Forecasted** → verified billing contact email.
+  4. **Important:** AWS Budgets send notifications only — they **never automatically stop EC2 instances**.
 - **After Presentation Cost-Saving Commands (DO NOT run before demo):**
   - **Pause compute (~80% savings, keeps EBS & private IPs intact; public IPs will rotate on restart):**
     ```bash

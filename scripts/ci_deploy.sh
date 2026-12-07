@@ -25,11 +25,7 @@ fi
 
 umask 077
 TMP_DIR="$(mktemp -d)"
-# shellcheck disable=SC2317
-cleanup() {
-  rm -rf "$TMP_DIR"
-}
-trap cleanup EXIT INT TERM
+trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 
 if [ -n "$SSH_PRIVATE_KEY" ] && [ -n "$SSH_HOST" ]; then
   echo "=== Deploying via SSH to ${SSH_USER}@${SSH_HOST} (port 6443 stays closed) ==="
@@ -108,7 +104,7 @@ if [ -n "$KUBE_CONFIG_B64" ]; then
   if [ -n "$SMOKE_URL" ]; then
     CMD_ARGS+=(-u "$SMOKE_URL")
   fi
-  exec bash scripts/k8s_deploy_and_verify.sh "${CMD_ARGS[@]}"
+  bash scripts/k8s_deploy_and_verify.sh "${CMD_ARGS[@]}"
 fi
 
 echo "Error: Set either SSH secrets (APP_HOST + SSH_PRIVATE_KEY) or KUBE_CONFIG_B64 to enable CD deployment." >&2

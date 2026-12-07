@@ -376,4 +376,31 @@ test "$RC_SSM_FAIL" -ne 0
 PASS=$((PASS + 1))
 
 echo ""
-echo "CD Rollback Simulation Summary: $PASS/4 cases passed!"
+echo "=== Case 5: KUBE_CONFIG_B64 deploy exits 0 and cleans temp kubeconfig dir ==="
+KCFG_BIN="$TMP_DIR/kcfg-bin"
+KCFG_TMP="$TMP_DIR/kcfg-tmp"
+mkdir -p "$KCFG_BIN" "$KCFG_TMP"
+cat << 'MOCKKC' > "$KCFG_BIN/kubectl"
+#!/usr/bin/env bash
+echo "mock kubectl: $*"
+MOCKKC
+chmod +x "$KCFG_BIN/kubectl"
+
+RC_KCFG=0
+(
+  cd "$REPO_DIR"
+  PATH="$KCFG_BIN:$PATH" \
+  TMPDIR="$KCFG_TMP" \
+  DEPLOY_NAMESPACE=staging \
+  IMAGE_REF="ghcr.io/venkatas987/int333-devops@sha256:4444444444444444444444444444444444444444444444444444444444444444" \
+  APP_VERSION="sha-kcfg000" \
+  KUBE_CONFIG_B64="YXBpVmVyc2lvbjogdjEK" \
+  bash "$REPO_DIR/scripts/ci_deploy.sh"
+) || RC_KCFG=$?
+test "$RC_KCFG" -eq 0
+LEFTOVER_COUNT=$(find "$KCFG_TMP" -mindepth 1 | wc -l)
+test "$LEFTOVER_COUNT" -eq 0
+PASS=$((PASS + 1))
+
+echo ""
+echo "CD Rollback Simulation Summary: $PASS/5 cases passed!"

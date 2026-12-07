@@ -49,3 +49,21 @@ variable "run_ansible" {
   type        = bool
   default     = true
 }
+
+variable "enable_ssm_oidc_cd" {
+  description = "Enable least-privilege IAM OIDC provider, GitHub Actions staging CD role, and EC2 SSM instance profile."
+  type        = bool
+  default     = false
+}
+
+variable "github_repo" {
+  description = "GitHub repository in OWNER/REPO format allowed to assume the staging SSM CD role via OIDC."
+  type        = string
+  default     = "Venkatas987/int333-devops"
+}
+
+variable "existing_github_oidc_provider_arn" {
+  description = "Existing AWS IAM OIDC provider ARN for token.actions.githubusercontent.com (leave empty to create when enable_ssm_oidc_cd = true)."
+  type        = string
+  default     = ""
+}

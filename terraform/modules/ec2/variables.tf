@@ -33,3 +33,9 @@ variable "role" {
   description = "Logical role of this server (app or monitor) – used as a tag."
   type        = string
 }
+
+variable "iam_instance_profile" {
+  description = "Optional IAM instance profile name for AWS Systems Manager (SSM) access."
+  type        = string
+  default     = ""
+}

@@ -307,4 +307,73 @@ if os.path.exists(st_path):
 PYSTOP
 
 echo ""
-echo "CD Rollback Simulation Summary: $PASS/3 cases passed!"
+echo "=== Case 4: Unified ci_deploy.sh -> ssm_deploy.sh OIDC/SSM dispatch (mock aws CLI) ==="
+MOCK_BIN_DIR="$TMP_DIR/mock-bin"
+mkdir -p "$MOCK_BIN_DIR"
+MOCK_AWS="$MOCK_BIN_DIR/aws"
+cat << 'MOCKAWS' > "$MOCK_AWS"
+#!/usr/bin/env bash
+set -euo pipefail
+python3 - "$@" << 'PYAWS'
+import json, os, sys
+args = sys.argv[1:]
+state_file = os.environ["MOCK_SSM_STATE"]
+if "send-command" in args:
+    p_idx = args.index("--parameters") + 1
+    params_arg = args[p_idx]
+    assert params_arg.startswith("file://")
+    params = json.load(open(params_arg[7:]))
+    cmds = params["commands"]
+    assert len(cmds) == 1 and "k8s_deploy_and_verify.sh" in cmds[0]
+    with open(state_file, "w") as f:
+        json.dump({"cmd": cmds[0], "mode": os.environ.get("MOCK_SSM_MODE", "success")}, f)
+    print("ssm-cmd-0001")
+elif "get-command-invocation" in args:
+    st = json.load(open(state_file))
+    if st["mode"] == "fail":
+        print(json.dumps({
+            "Status": "Failed",
+            "StandardOutputContent": "[ROLLBACK] Undo executed for deployment/myapp",
+            "StandardErrorContent": "Smoke verification failed after simulated broken release"
+        }))
+    else:
+        print(json.dumps({
+            "Status": "Success",
+            "StandardOutputContent": "[OK] Smoke check passed: APP_VERSION=sha-ssm123",
+            "StandardErrorContent": ""
+        }))
+else:
+    sys.exit(2)
+PYAWS
+MOCKAWS
+chmod +x "$MOCK_AWS"
+
+export MOCK_SSM_STATE="$TMP_DIR/ssm_state.json"
+
+# 4a: Invalid EC2 instance ID fails fast (rc=2)
+set +e
+PATH="$MOCK_BIN_DIR:$PATH" DEPLOY_NAMESPACE=staging IMAGE_REF="ghcr.io/venkatas987/int333-devops@sha256:2222222222222222222222222222222222222222222222222222222222222222" \
+  APP_VERSION="sha-ssm123" SSM_APP_INSTANCE_ID="bad-id" bash "$REPO_DIR/scripts/ci_deploy.sh" >/dev/null 2>&1
+RC_BAD_ID=$?
+set -e
+test "$RC_BAD_ID" -eq 2
+
+# 4b: Valid SSM dispatch succeeds
+MOCK_SSM_MODE=success PATH="$MOCK_BIN_DIR:$PATH" SSM_POLL_INTERVAL=0 SSM_POLL_MAX=3 \
+  DEPLOY_NAMESPACE=staging IMAGE_REF="ghcr.io/venkatas987/int333-devops@sha256:2222222222222222222222222222222222222222222222222222222222222222" \
+  APP_VERSION="sha-ssm123" SSM_APP_INSTANCE_ID="i-0160631a8f1ca8f4e" \
+  bash "$REPO_DIR/scripts/ci_deploy.sh"
+
+# 4c: Failed remote SSM invocation exits non-zero
+set +e
+MOCK_SSM_MODE=fail PATH="$MOCK_BIN_DIR:$PATH" SSM_POLL_INTERVAL=0 SSM_POLL_MAX=3 \
+  DEPLOY_NAMESPACE=staging IMAGE_REF="ghcr.io/venkatas987/int333-devops@sha256:3333333333333333333333333333333333333333333333333333333333333333" \
+  APP_VERSION="sha-bad999" SSM_APP_INSTANCE_ID="i-0160631a8f1ca8f4e" \
+  bash "$REPO_DIR/scripts/ci_deploy.sh"
+RC_SSM_FAIL=$?
+set -e
+test "$RC_SSM_FAIL" -ne 0
+PASS=$((PASS + 1))
+
+echo ""
+echo "CD Rollback Simulation Summary: $PASS/4 cases passed!"

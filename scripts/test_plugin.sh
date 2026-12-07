@@ -4,7 +4,7 @@ export PATH="/opt/puppetlabs/bin:/opt/puppetlabs/puppet/bin:$HOME/.local/bin:$PA
 PASS_COUNT=0
 FAIL_COUNT=0
 
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 cleanup() {
   if [ -n "${APP_PID:-}" ]; then
     kill "$APP_PID" 2>/dev/null

@@ -41,12 +41,14 @@ jobs:
   test:
     name: Lint & Test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Node.js 20
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "20"
           # Cache node_modules between runs to speed up npm ci.
@@ -83,29 +85,44 @@ jobs:
       security-events: write
 
     outputs:
-      # Pass the image digest to the deploy jobs so they pin the exact image.
+      # Pass the image digest and version label to deploy jobs so they pin the exact image & APP_VERSION.
       image-digest: ${{ steps.build-push.outputs.digest }}
       image-tags:   ${{ steps.meta.outputs.tags }}
+      app-version:  ${{ steps.version.outputs.app_version }}
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Docker Buildx
         # Buildx enables build-cache export/import (GHA cache backend).
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           # GITHUB_TOKEN is automatically provided by Actions; no setup needed.
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Resolve application version label
+        id: version
+        env:
+          GITHUB_REF_VAL: ${{ github.ref }}
+          GITHUB_REF_NAME_VAL: ${{ github.ref_name }}
+          GITHUB_SHA_VAL: ${{ github.sha }}
+        run: |
+          if [[ "$GITHUB_REF_VAL" == refs/tags/* ]]; then
+            VER="$GITHUB_REF_NAME_VAL"
+          else
+            VER="sha-${GITHUB_SHA_VAL::7}"
+          fi
+          echo "app_version=${VER}" >> "$GITHUB_OUTPUT"
+
       - name: Generate image metadata (tags and labels)
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
@@ -119,7 +136,7 @@ jobs:
 
       - name: Build and push Docker image
         id: build-push
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           push: true
@@ -152,102 +169,74 @@ jobs:
 
   # ──────────────────────────────────────────────────────────────────────────
   # JOB 3: deploy-staging
-  # Runs after a successful build on pushes to main.
-  #
-  # NOTE: These deploy jobs require a Kubernetes cluster reachable from the
-  # GitHub Actions runner (see README Phase 4).
-  # DEFAULT: Ansible is the primary deployer.  You can disable deploy-staging
-  # and deploy-production and use:
-  #   ansible-playbook site.yml --tags app -e app_image=ghcr.io/<you>/<repo>:<sha>
+  # Runs after a successful build on pushes to main when CD is enabled.
+  # Supports SSH-to-k3s (APP_HOST + SSH_PRIVATE_KEY, keeping port 6443 closed)
+  # OR direct kubeconfig (KUBE_CONFIG_B64 over VPN/tunnel/self-hosted runner).
+  # Verifies rollout + /healthz + /api/status version, with automatic rollback.
   # ──────────────────────────────────────────────────────────────────────────
   deploy-staging:
     name: Deploy → Staging
     needs: build
     runs-on: ubuntu-latest
-    # Ansible is the default deployer; set repository variable
-    # ENABLE_K8S_DEPLOY=true only after KUBE_CONFIG_B64 and cluster access exist.
-    if: vars.ENABLE_K8S_DEPLOY == 'true' && github.ref == 'refs/heads/main'
-    # GitHub Environment "staging" can require reviewers, branch rules, and secrets.
+    permissions:
+      contents: read
+    if: (vars.ENABLE_K8S_DEPLOY == 'true' || vars.ENABLE_SSH_DEPLOY == 'true') && github.ref == 'refs/heads/main'
     environment: staging
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Set up kubectl
-        uses: azure/setup-kubectl@v4
+      - name: Set up kubectl (direct kubeconfig transport)
+        if: vars.ENABLE_K8S_DEPLOY == 'true' && vars.ENABLE_SSH_DEPLOY != 'true'
+        uses: azure/setup-kubectl@776406bce94f63e41d621b960d78ee25c8b76ede # v4
 
-      - name: Configure kubeconfig
-        # KUBE_CONFIG_B64: base64-encoded k3s.yaml with the public IP of the app server.
-        # See README Phase 4 Option B for how to generate and store this secret.
-        run: |
-          mkdir -p ~/.kube
-          echo "${{ secrets.KUBE_CONFIG_B64 }}" | base64 -d > ~/.kube/config
-          chmod 600 ~/.kube/config
-
-      - name: Apply Kubernetes manifests
-        run: |
-          kubectl apply -n staging -f k8s/deployment.yaml -f k8s/service.yaml
-
-      - name: Update image to the new digest
-        # Using the digest (sha256:...) instead of a tag pins the EXACT image layer.
-        # This prevents "latest" from silently changing between apply and rollout.
-        run: |
-          kubectl set image deployment/myapp \
-            myapp=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.build.outputs.image-digest }} \
-            -n staging
-
-      - name: Wait for rollout to complete
-        run: kubectl rollout status deployment/myapp -n staging --timeout=5m
-
-      - name: Roll back on failure
-        if: failure()
-        # If the rollout times out or the new pods fail their health checks,
-        # immediately restore the previous working ReplicaSet.
-        run: kubectl rollout undo deployment/myapp -n staging
+      - name: Deploy, verify health/version, and auto-rollback on failure
+        env:
+          DEPLOY_NAMESPACE: staging
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.build.outputs.image-digest }}
+          APP_VERSION: ${{ needs.build.outputs.app-version }}
+          APP_NODE_PORT: ${{ vars.APP_NODE_PORT || '30080' }}
+          SMOKE_URL: ${{ vars.STAGING_APP_URL }}
+          SSH_HOST: ${{ secrets.APP_HOST }}
+          SSH_USER: ${{ vars.SSH_USER || 'ubuntu' }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          KUBE_CONFIG_B64: ${{ secrets.KUBE_CONFIG_B64 }}
+        run: bash scripts/ci_deploy.sh
 
   # ──────────────────────────────────────────────────────────────────────────
   # JOB 4: deploy-production
   # Runs only when a version tag (v1.2.3) is pushed.
   # The "production" environment should require manual approval in GitHub.
-  #
-  # NOTE: Same cluster-reachability requirement as deploy-staging above.
   # ──────────────────────────────────────────────────────────────────────────
   deploy-production:
     name: Deploy → Production
     needs: build
     runs-on: ubuntu-latest
-    # Ansible is the default deployer; set repository variable
-    # ENABLE_K8S_DEPLOY=true only after KUBE_CONFIG_B64 and cluster access exist.
-    if: vars.ENABLE_K8S_DEPLOY == 'true' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+    if: (vars.ENABLE_K8S_DEPLOY == 'true' || vars.ENABLE_SSH_DEPLOY == 'true') && startsWith(github.ref, 'refs/tags/v')
     environment: production    # Requires manual approval if configured in GitHub.
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Set up kubectl
-        uses: azure/setup-kubectl@v4
+      - name: Set up kubectl (direct kubeconfig transport)
+        if: vars.ENABLE_K8S_DEPLOY == 'true' && vars.ENABLE_SSH_DEPLOY != 'true'
+        uses: azure/setup-kubectl@776406bce94f63e41d621b960d78ee25c8b76ede # v4
 
-      - name: Configure kubeconfig
-        run: |
-          mkdir -p ~/.kube
-          echo "${{ secrets.KUBE_CONFIG_B64 }}" | base64 -d > ~/.kube/config
-          chmod 600 ~/.kube/config
-
-      - name: Apply Kubernetes manifests
-        run: |
-          kubectl apply -n production -f k8s/deployment.yaml -f k8s/service.yaml
-
-      - name: Update image to the new digest
-        run: |
-          kubectl set image deployment/myapp \
-            myapp=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.build.outputs.image-digest }} \
-            -n production
-
-      - name: Wait for rollout to complete
-        run: kubectl rollout status deployment/myapp -n production --timeout=5m
-
-      - name: Roll back on failure
-        if: failure()
-        run: kubectl rollout undo deployment/myapp -n production
+      - name: Deploy, verify health/version, and auto-rollback on failure
+        env:
+          DEPLOY_NAMESPACE: production
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.build.outputs.image-digest }}
+          APP_VERSION: ${{ needs.build.outputs.app-version }}
+          APP_NODE_PORT: ${{ vars.APP_NODE_PORT || '30080' }}
+          SMOKE_URL: ${{ vars.PROD_APP_URL }}
+          SSH_HOST: ${{ secrets.APP_HOST }}
+          SSH_USER: ${{ vars.SSH_USER || 'ubuntu' }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          KUBE_CONFIG_B64: ${{ secrets.KUBE_CONFIG_B64 }}
+        run: bash scripts/ci_deploy.sh

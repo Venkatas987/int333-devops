@@ -59,7 +59,8 @@ build:
 lint:
 	@echo "==> Kubernetes manifests (kubeconform)"
 	@if command -v kubeconform &>/dev/null; then \
-		kubeconform -strict -summary k8s/; \
+		mkdir -p "$$HOME/.cache/kubeconform"; \
+		kubeconform -strict -summary -cache "$$HOME/.cache/kubeconform" k8s/; \
 	else \
 		echo "  kubeconform not installed – skipping"; \
 	fi
@@ -93,9 +94,9 @@ lint:
 		echo "  puppet not installed – skipping"; \
 	fi
 
-	@echo "==> Nagios plugin (shellcheck)"
+	@echo "==> Nagios plugin and CD scripts (shellcheck)"
 	@if command -v shellcheck &>/dev/null; then \
-		shellcheck nagios/plugins/check_app_health.sh; \
+		shellcheck nagios/plugins/check_app_health.sh nagios/plugins/notify_webhook.sh scripts/k8s_deploy_and_verify.sh scripts/ci_deploy.sh scripts/test_cd_rollback.sh scripts/test_nagios_alerts.sh; \
 	else \
 		echo "  shellcheck not installed – skipping"; \
 	fi

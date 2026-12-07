@@ -48,7 +48,7 @@ The application provides read-only HTTP endpoints and a built-in browser status 
 
 | Route | Method | Content-Type | Purpose |
 |---|---|---|---|
-| `/healthz` | GET | `application/json` | Health check polled by Kubernetes readiness/liveness probes and Nagios Core (`{"status":"ok"}`). |
+| `/healthz` | GET | `application/json` | Health check polled by Kubernetes probes and Nagios Core (`{"status":"ok"}`, returns `503` during graceful `SIGTERM` drain; handles query strings safely). |
 | `/api/status` | GET | `application/json` | Read-only runtime statistics (`app`, `version`, `host`, `uptimeSeconds`, `memoryRssMb`, `nodeVersion`, `platform`). Contains NO secrets, environment variables, or private IPs. |
 | `/dashboard` | GET | `text/html` | Responsive browser dashboard featuring a prominent HEALTHY/DOWN badge, system info cards, 5-second auto-refresh, and pod indicator demonstrating Kubernetes load balancing. Protected by strict Content-Security-Policy (`default-src 'self'`) and `Cache-Control: no-store`. |
 | `/dashboard.css` | GET | `text/css` | Self-contained styling with light and dark mode support via `prefers-color-scheme` (no external CDNs). |
@@ -146,8 +146,8 @@ Understanding what is automated versus manual is essential for technical intervi
 |-- puppet/
 |   |-- manifests/site.pp                # node definitions
 |   '-- modules/baseline/                # class, EPP template (motd.epp), custom function
-|-- nagios/plugins/check_app_health.sh   # custom Nagios plugin (Bash, 0/1/2/3 exit codes)
-'-- scripts/                             # local verification and test runners (C1-C9)
+|-- nagios/plugins/                      # custom Nagios plugin (check_app_health.sh) & webhook notifier (notify_webhook.sh)
+|-- scripts/                             # CD deploy/rollback dispatchers, alert/rollout simulators, and local checks
 ```
 
 ---
@@ -162,7 +162,7 @@ Understanding what is automated versus manual is essential for technical intervi
 | **Terraform** | Creates AWS infrastructure (IaC), state, modules, internal security group rules | `terraform/` |
 | **Ansible** | Configures servers, installs k3s and Nagios, deploys app, manages secrets | `ansible/` |
 | **Puppet** | Enforces baseline config (motd.epp, packages, user) via standalone role and agent | `puppet/` |
-| **Nagios Core** | Continuous monitoring via VPC private IP, custom plugin, web UI | `nagios/`, `ansible/roles/nagios_server` |
+| **Nagios Core** | Continuous monitoring via VPC private IP, custom plugin, web UI, CRITICAL/RECOVERY webhook alerting | `nagios/`, `ansible/roles/nagios_server` |
 
 ---
 
@@ -257,14 +257,20 @@ What the pipeline does:
 | Push to `main` | `test` > `build` (buildx, cache, push, Trivy scan) > `deploy-staging` |
 | Tag `vX.Y.Z` | `test` > `build` > `deploy-production` (needs approval) |
 
-> **About the `deploy-*` jobs:** they use `kubectl` with a `KUBE_CONFIG_B64` secret and need a cluster the
-> GitHub runner can reach. In this project the cluster is k3s on EC2, and Ansible is the primary deployer.
-> Two options:
-> - **Option A (simple, default):** let Ansible deploy: `ansible-playbook site.yml --tags app -e app_image=ghcr.io/<you>/<repo>:<sha>`.
->   You may disable the `deploy-*` jobs in `ci-cd.yml`.
-> - **Option B (full CD):** fetch `/etc/rancher/k3s/k3s.yaml` from the app server, change `127.0.0.1` to the server's
->   public IP, base64 it (`base64 -w0`), store it as environment secret `KUBE_CONFIG_B64`, and open TCP 6443 in the
->   security group. Restrict 6443 as tightly as you can; GitHub runner IPs are wide, so a self-hosted runner is safer.
+> **About the `deploy-*` jobs:** `ci-cd.yml` delegates to `scripts/ci_deploy.sh` and
+> `scripts/k8s_deploy_and_verify.sh`, deploying by immutable image digest (`@sha256:...`), propagating
+> `APP_VERSION`, preserving `NodePort 30080`, verifying live `/healthz` + `/api/status` version, and
+> automatically triggering `kubectl rollout undo` (with post-rollback check) on failure.
+> Three deployment options:
+> - **Option A — SSH CD to EC2/k3s (Recommended, port 6443 stays closed):** Set repository variable
+>   `ENABLE_SSH_DEPLOY=true` plus secrets `APP_HOST`, `SSH_PRIVATE_KEY` (and optional `SSH_KNOWN_HOSTS`).
+>   GitHub Actions copies `k8s/` + `scripts/k8s_deploy_and_verify.sh` over SSH and runs rollout + local
+>   `http://127.0.0.1:30080` smoke checks on the EC2 host without exposing k8s port `6443` publicly.
+> - **Option B — Manual / Primary Provisioning with Ansible:** Run
+>   `ansible-playbook site.yml --tags app -e app_image=ghcr.io/<you>/<repo>:<sha> -e app_version=<sha>`.
+> - **Option C — Direct Kubeconfig CD (`KUBE_CONFIG_B64`):** Set `ENABLE_K8S_DEPLOY=true` and
+>   `KUBE_CONFIG_B64` only when the cluster is reachable over a VPN/tunnel or self-hosted runner (avoid
+>   opening TCP `6443` to `0.0.0.0/0`).
 
 ### Phase 5 - Provision AWS with Terraform
 ```bash
@@ -311,12 +317,16 @@ Playbook structure & Roles:
 - `common` (essential packages, SSH hardening, chrony)
 - `puppet_agent` (installs puppet-agent, copies manifests/modules, runs idempotent `puppet apply --detailed-exitcodes`, and configures a 30-minute cron job for continuous drift correction)
 - `k3s` (installs lightweight Kubernetes)
-- `app` (applies manifests, sets image, strategic merge-patch to NodePort 30080, optional GHCR secret, waits for rollout in a `block`/`rescue` that automatically runs `kubectl rollout undo` on failure)
-- `nagios_server` (installs Nagios Core, apache digest authentication, custom health check plugin, host & service configs using private IP).
+- `app` (applies manifests, sets image and resolved `APP_VERSION`, strategic merge-patch to NodePort 30080, optional GHCR secret, verifies rollout + live `/healthz` + `/api/status` version in a `block`/`rescue` that automatically runs `kubectl rollout undo` and waits for rollback stabilization on failure)
+- `nagios_server` (installs Nagios Core, enforces Apache Digest auth without local-IP 403 blocking, runs `nagios4 -v` & `apache2ctl configtest` pre-flight validation, deploys `check_app_health` and `notify_webhook` webhook/JSONL alerting, and configures host & service monitoring via private IP).
 
 Keep secrets safe:
 ```bash
-ansible-vault encrypt_string 'MyStrongPass' --name nagios_admin_password   # paste into group_vars/all.yml
+export NAGIOS_ADMIN_PASSWORD='MyStrongPass!'
+# Optional real-time Slack/Discord/HTTPS webhook for CRITICAL/RECOVERY alerts:
+export NAGIOS_WEBHOOK_URL='https://hooks.slack.com/services/...'
+# Or encrypt via Ansible Vault (paste into group_vars/all.yml or an encrypted vars file):
+ansible-vault encrypt_string 'MyStrongPass' --name nagios_admin_password
 ansible-playbook site.yml --ask-vault-pass
 ```
 
@@ -365,7 +375,8 @@ Installed and configured by Ansible (role `nagios_server`).
 3. Watch soft vs hard states: stop the app (`kubectl scale deploy/myapp --replicas=0 -n staging`, run on the app server as
    `sudo k3s kubectl ...`). The service goes CRITICAL (soft) then CRITICAL (hard) after the retry limit. Restore with `--replicas=2`.
 4. Use the web UI to acknowledge a problem, add a comment, and schedule downtime.
-5. **Custom plugin** (`nagios/plugins/check_app_health.sh`) - run it by hand:
+5. **Real-time webhook alerts** (`nagios/plugins/notify_webhook.sh`): on hard `CRITICAL`, `WARNING`, `UNKNOWN`, and `RECOVERY` transitions, contact `webhook_oncall` (`contactgroup ops_webhook`) sends redacted HTTPS JSON payloads to `NAGIOS_WEBHOOK_URL` (loaded securely from `/etc/nagios4/webhook.env`, never hardcoded) and logs every alert event to `/var/log/nagios4/alerts.jsonl` (functioning as a clean local fallback even if no webhook URL is set).
+6. **Custom plugin** (`nagios/plugins/check_app_health.sh`) - run it by hand:
    ```bash
    /usr/lib/nagios/plugins/check_app_health -H <app-ip> -p 30080 -w 0.5 -c 2
    # OK - HTTP 200 in 0.041s | time=0.041s;0.5;2;0
@@ -400,7 +411,8 @@ Run individual component validations across all 7 core technologies:
 | **Terraform** | `cd terraform && terraform fmt -check -recursive && terraform validate` |
 | **Ansible** | `ansible-playbook -i "localhost," --syntax-check ansible/site.yml && ansible-lint ansible/site.yml` |
 | **Puppet** | `puppet parser validate puppet/manifests/site.pp puppet/modules/baseline/manifests/init.pp && puppet-lint puppet/` |
-| **Nagios Plugin** | `bash scripts/test_plugin.sh` and `shellcheck nagios/plugins/check_app_health.sh` |
+| **Nagios Plugin & Alerting** | `bash scripts/test_plugin.sh`, `bash scripts/test_nagios_alerts.sh`, and `shellcheck nagios/plugins/*.sh` |
+| **CD Rollout & Rollback** | `bash scripts/test_cd_rollback.sh` and `shellcheck scripts/k8s_deploy_and_verify.sh scripts/ci_deploy.sh` |
 | **Docker Container** | `docker build -t devops-demo:local . && docker run --rm -p 3000:3000 devops-demo:local` |
 
 ### Manual Verification Checklist
@@ -505,8 +517,8 @@ If you are an AI agent (e.g. Antigravity) working on this repository, follow the
 **Known limitations to be aware of**
 - **Not yet tested end-to-end**: The systemd path of Puppet's chrony service, k3s installation and the full `site.yml` run on real EC2 were only verified in pieces/components (due to strict local test safety rules prohibiting cloud provisioning).
 - `k8s/ingress.yaml` assumes an nginx ingress controller; k3s ships Traefik. The Ansible role skips ingress and uses a NodePort.
-- The `deploy-*` jobs in `ci-cd.yml` require a cluster reachable from GitHub (see Phase 4 note).
-- Nagios digest login is generated with a shell one-liner; a stricter approach is `htdigest` or the Ansible `community.general` modules.
+- The `deploy-*` jobs in `ci-cd.yml` require SSH access (`ENABLE_SSH_DEPLOY=true`, `APP_HOST`, `SSH_PRIVATE_KEY`) or tunnel/runner kubeconfig access (`ENABLE_K8S_DEPLOY=true`, `KUBE_CONFIG_B64`).
+- Nagios HTTP digest authentication is generated idempotently via Ansible `hash('md5')` + `copy` (`no_log: true`) and requires `NAGIOS_ADMIN_PASSWORD` (min 8 chars, non-default) via environment variable or Ansible Vault.
 - Single-node k3s is for demonstration, not high availability.
 
 ---

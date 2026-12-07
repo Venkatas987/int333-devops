@@ -20,7 +20,7 @@ cd ~/int333_check
 echo ""
 echo "=== C1: App tests (npm ci + npm test) ==="
 if npm ci --silent 2>&1 && npm test 2>&1; then
-  ok "npm test: 3/3 passed"
+  ok "npm test: all unit tests passed"
 else
   fail "npm test"
 fi
@@ -63,7 +63,8 @@ fi
 echo ""
 echo "=== C3: Kubernetes manifests ==="
 if command -v kubeconform &>/dev/null; then
-  if kubeconform -strict -summary k8s/ 2>&1; then
+  mkdir -p "$HOME/.cache/kubeconform"
+  if kubeconform -strict -summary -cache "$HOME/.cache/kubeconform" k8s/ 2>&1; then
     ok "kubeconform: all manifests valid"
   else
     fail "kubeconform: manifests invalid"

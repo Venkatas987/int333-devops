@@ -251,11 +251,19 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
 </html>
 `;
 
+let shuttingDown = false;
+
+function setShuttingDown(value) {
+  shuttingDown = Boolean(value);
+}
+
 /**
  * handler - processes every incoming HTTP request.
  * Exported so the test file can call it without starting a real server.
  */
 function handler(req, res) {
+  const pathname = (req.url || "/").split("?")[0];
+
   // Only GET and HEAD requests are permitted on read-only endpoints
   if (req.method && req.method !== "GET" && req.method !== "HEAD") {
     res.writeHead(405, {
@@ -266,23 +274,32 @@ function handler(req, res) {
   }
 
   // /healthz is polled by Kubernetes probes AND the Nagios plugin.
-  // It must always return 200 + JSON {status:"ok"} while the app is healthy.
-  if (req.url === "/healthz") {
+  // Returns 503 during graceful shutdown so Kubernetes stops routing new traffic.
+  if (pathname === "/healthz") {
+    if (shuttingDown) {
+      res.writeHead(503, {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff"
+      });
+      return res.end(JSON.stringify({ status: "shutting_down" }));
+    }
     res.writeHead(200, {
       "Content-Type": "application/json",
+      "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff"
     });
     return res.end(JSON.stringify({ status: "ok" }));
   }
 
   // /api/status returns read-only runtime statistics (no secrets, no env, no IP paths)
-  if (req.url === "/api/status") {
+  if (pathname === "/api/status") {
     const mem = process.memoryUsage();
     const statusPayload = {
       app: "devops-demo",
       version: VERSION,
       host: os.hostname(),
-      status: "ok",
+      status: shuttingDown ? "shutting_down" : "ok",
       nodeVersion: process.version,
       platform: os.platform(),
       uptimeSeconds: Math.round(process.uptime()),
@@ -299,7 +316,7 @@ function handler(req, res) {
   }
 
   // /dashboard serves the self-contained status dashboard page
-  if (req.url === "/dashboard") {
+  if (pathname === "/dashboard") {
     res.writeHead(200, {
       "Content-Type": "text/html; charset=utf-8",
       "Content-Security-Policy": "default-src 'self'",
@@ -310,7 +327,7 @@ function handler(req, res) {
   }
 
   // /dashboard.css serves the stylesheet for the dashboard
-  if (req.url === "/dashboard.css") {
+  if (pathname === "/dashboard.css") {
     res.writeHead(200, {
       "Content-Type": "text/css; charset=utf-8",
       "X-Content-Type-Options": "nosniff"
@@ -319,7 +336,7 @@ function handler(req, res) {
   }
 
   // /dashboard.js serves the client script for the dashboard
-  if (req.url === "/dashboard.js") {
+  if (pathname === "/dashboard.js") {
     res.writeHead(200, {
       "Content-Type": "application/javascript; charset=utf-8",
       "X-Content-Type-Options": "nosniff"
@@ -328,7 +345,7 @@ function handler(req, res) {
   }
 
   // / is the main endpoint – shows app name, version (injected via env) and hostname.
-  if (req.url === "/") {
+  if (pathname === "/") {
     res.writeHead(200, {
       "Content-Type": "application/json",
       "X-Content-Type-Options": "nosniff"
@@ -348,10 +365,74 @@ function handler(req, res) {
 
 // Only start the HTTP server when this file is run directly (not when required by tests).
 if (require.main === module) {
-  http.createServer(handler).listen(PORT, () =>
-    console.log(`listening on ${PORT}`)
+  const server = http.createServer((req, res) => {
+    const startNs = process.hrtime.bigint();
+    res.on("finish", () => {
+      const durationMs = Number(process.hrtime.bigint() - startNs) / 1e6;
+      console.log(
+        JSON.stringify({
+          level: "info",
+          ts: new Date().toISOString(),
+          method: req.method,
+          path: (req.url || "/").split("?")[0],
+          status: res.statusCode,
+          durationMs: parseFloat(durationMs.toFixed(2)),
+          version: VERSION,
+          host: os.hostname()
+        })
+      );
+    });
+    handler(req, res);
+  });
+
+  server.listen(PORT, () =>
+    console.log(
+      JSON.stringify({
+        level: "info",
+        ts: new Date().toISOString(),
+        msg: `listening on ${PORT}`,
+        version: VERSION,
+        host: os.hostname()
+      })
+    )
   );
+
+  function shutdown(signal) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(
+      JSON.stringify({
+        level: "info",
+        ts: new Date().toISOString(),
+        msg: "graceful shutdown initiated",
+        signal
+      })
+    );
+    server.close(() => {
+      console.log(
+        JSON.stringify({
+          level: "info",
+          ts: new Date().toISOString(),
+          msg: "http server closed cleanly"
+        })
+      );
+      process.exit(0);
+    });
+    setTimeout(() => {
+      console.error(
+        JSON.stringify({
+          level: "warn",
+          ts: new Date().toISOString(),
+          msg: "forced exit after shutdown drain timeout"
+        })
+      );
+      process.exit(1);
+    }, 10000).unref();
+  }
+
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
 // Export handler so unit tests can call it in-process without a network socket.
-module.exports = { handler };
+module.exports = { handler, setShuttingDown };

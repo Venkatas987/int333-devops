@@ -22,8 +22,9 @@ echo "=========================================="
 echo "=== C3: Kubernetes Manifests Check ==="
 echo "=========================================="
 if command -v kubeconform &>/dev/null; then
-    echo "Running kubeconform -strict -summary k8s/..."
-    kubeconform -strict -summary k8s/ 2>&1 && ok "kubeconform" || fail "kubeconform"
+    mkdir -p "$HOME/.cache/kubeconform"
+    echo "Running kubeconform -strict -summary -cache ~/.cache/kubeconform k8s/..."
+    kubeconform -strict -summary -cache "$HOME/.cache/kubeconform" k8s/ 2>&1 && ok "kubeconform" || fail "kubeconform"
 else
     skip "kubeconform not found"
 fi

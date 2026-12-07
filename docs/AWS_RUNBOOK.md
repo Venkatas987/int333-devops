@@ -63,24 +63,28 @@ ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml --tags puppet
 ---
 
 ### Step 5: Install & Configure Monitoring (`--tags monitor`)
-Install Nagios Core 4, Apache 2, monitoring plugins, custom `check_app_health` plugin, render `app.cfg`, configure HTTP digest authentication, and enable CGI modules:
+Install Nagios Core 4, Apache 2, monitoring plugins, custom `check_app_health` plugin, and `notify_webhook` notifier, render `app.cfg`, `nagios4-cgi.conf`, and `/etc/nagios4/webhook.env`, configure HTTP digest authentication, and run pre-restart syntax validation:
 
 ```bash
+export NAGIOS_ADMIN_PASSWORD="<your-strong-password>"
+# Optional: Slack/Discord/HTTPS webhook for CRITICAL/RECOVERY alerts (never commit URLs)
+export NAGIOS_WEBHOOK_URL="https://hooks.slack.com/services/..."
 ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml --tags monitor
 ```
-*Verification:* Confirm Nagios daemon is active with `sudo systemctl status nagios4`.
+*Verification:* Confirm Nagios daemon is active with `sudo systemctl status nagios4`, validate config with `sudo nagios4 -v /etc/nagios4/nagios.cfg`, and check `/var/log/nagios4/alerts.jsonl` is initialized with `nagios:nagios` `0640` permissions.
 
 ---
 
 ### Step 6: Deploy Kubernetes & Application (`--tags k3s,app`)
-Install single-node k3s, create application namespace, deploy Kubernetes manifests, patch Service to NodePort 30080, and wait for deployment rollout:
+Install single-node k3s, create application namespace, deploy Kubernetes manifests, patch Service to NodePort 30080, set `APP_VERSION`, verify `/healthz` and `/api/status` version, and wait for deployment rollout:
 
 ```bash
 ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml \
   --tags k3s,app \
-  -e app_image=ghcr.io/<owner>/int333:latest
+  -e app_image=ghcr.io/<owner>/int333-devops:latest \
+  -e app_version=latest
 ```
-*Rollback Guarantee:* If the container fails readiness probes within 180 seconds, Ansible's `rescue` block automatically triggers `k3s kubectl rollout undo deployment/myapp -n <ns>` to restore the previous ReplicaSet.
+*Rollback Guarantee:* If the container fails readiness probes within 180 seconds or fails live `/healthz` / `/api/status` version checks, Ansible's `rescue` block automatically triggers `k3s kubectl rollout undo deployment/myapp -n <ns>` and waits for the previous ReplicaSet to stabilize. Automated GitHub Actions CD (`ci-cd.yml` via `scripts/ci_deploy.sh`) enforces the same health/version verification and rollback flow over SSH (`APP_HOST` + `SSH_PRIVATE_KEY`, keeping port `6443` closed) or `KUBE_CONFIG_B64`.
 
 ---
 
@@ -98,6 +102,7 @@ Verify all services end-to-end before declaring the environment healthy:
 2. **Nagios Web Dashboard:**
    - URL: `http://<monitor-server-public-ip>/nagios4`
    - Authentication: Username `nagiosadmin`, password from `nagios_admin_password`.
+   - Real-Time Webhook & Audit Trail: Inspect `/var/log/nagios4/alerts.jsonl` on `monitor` and trigger a test CRITICAL/RECOVERY cycle if verifying `NAGIOS_WEBHOOK_URL` delivery.
    - Verify Service States:
      - `PING`: OK (latency < 100ms)
      - `SSH`: OK (OpenSSH responding)
@@ -107,7 +112,7 @@ Verify all services end-to-end before declaring the environment healthy:
 3. **Puppet Configuration Drift Correction:**
    ```bash
    ssh -i ~/.ssh/id_rsa ubuntu@${APP_IP} "sudo rm -f /etc/motd"
-   ssh -i ~/.ssh/id_rsa ubuntu@${APP_IP} "sudo /opt/puppetlabs/bin/puppet apply --modulepath=/etc/puppetlabs/code/environments/production/modules /etc/puppetlabs/code/environments/production/manifests/site.pp"
+   ssh -i ~/.ssh/id_rsa ubuntu@${APP_IP} "sudo /opt/puppetlabs/bin/puppet apply --modulepath=/opt/puppet-demo/modules /opt/puppet-demo/manifests/site.pp"
    ssh -i ~/.ssh/id_rsa ubuntu@${APP_IP} "cat /etc/motd"
    ```
    *Expected Output:* Exit code 2 on drift correction; `/etc/motd` restored.

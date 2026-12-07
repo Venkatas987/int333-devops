@@ -11,15 +11,15 @@ echo "=== SUBTASK 2a: Package Availability & Dry-Run Installs ==="
 apt-get update -qq
 
 echo "--- 1. Testing roles/common packages ---"
-COMMON_PKGS="curl git htop ufw unattended-upgrades chrony python3-pip"
-apt-cache policy $COMMON_PKGS
-apt-get install -y --dry-run $COMMON_PKGS > /dev/null
+COMMON_PKGS=(curl git htop ufw unattended-upgrades chrony python3-pip)
+apt-cache policy "${COMMON_PKGS[@]}"
+apt-get install -y --dry-run "${COMMON_PKGS[@]}" > /dev/null
 echo "  [PASS] roles/common packages installable on Ubuntu 22.04"
 
 echo "--- 2. Testing roles/nagios_server packages ---"
-NAGIOS_PKGS="nagios4 monitoring-plugins monitoring-plugins-standard apache2 curl bc jq libwww-perl"
-apt-cache policy $NAGIOS_PKGS
-apt-get install -y --dry-run $NAGIOS_PKGS > /dev/null
+NAGIOS_PKGS=(nagios4 monitoring-plugins monitoring-plugins-standard apache2 curl bc jq python3 libwww-perl)
+apt-cache policy "${NAGIOS_PKGS[@]}"
+apt-get install -y --dry-run "${NAGIOS_PKGS[@]}" > /dev/null
 echo "  [PASS] roles/nagios_server packages installable on Ubuntu 22.04"
 
 echo "--- 3. Testing roles/puppet_agent repo & package ---"
@@ -39,7 +39,7 @@ echo "Available Apache configs:"
 ls -la /etc/apache2/conf-available/
 
 echo "Enabled Nagios configs:"
-ls -la /etc/apache2/conf-enabled/ | grep -i nagios || true
+ls -la /etc/apache2/conf-enabled/*nagios* 2>/dev/null || true
 
 echo "Nagios Apache Auth Configuration Lines:"
 grep -rn -E "AuthName|AuthType|AuthUserFile|AuthDigest" /etc/apache2/conf-available/nagios4-cgi.conf
@@ -54,6 +54,7 @@ with open(\"/repo/ansible/roles/nagios_server/templates/app.cfg.j2\") as f:
 
 content = content.replace(\"{{ hostvars[groups[\x27app\x27][0]][\x27private_ip\x27] }}\", \"10.0.0.10\")
 content = content.replace(\"{{ app_node_port }}\", \"30080\")
+content = content.replace(\"{{ env_name | default(\x27staging\x27) }}\", \"staging\")
 
 with open(\"/etc/nagios4/conf.d/app.cfg\", \"w\") as f:
     f.write(content)
@@ -61,7 +62,8 @@ with open(\"/etc/nagios4/conf.d/app.cfg\", \"w\") as f:
 
 mkdir -p /usr/lib/nagios/plugins
 cp /repo/nagios/plugins/check_app_health.sh /usr/lib/nagios/plugins/check_app_health
-chmod 0755 /usr/lib/nagios/plugins/check_app_health
+cp /repo/nagios/plugins/notify_webhook.sh /usr/lib/nagios/plugins/notify_webhook
+chmod 0755 /usr/lib/nagios/plugins/check_app_health /usr/lib/nagios/plugins/notify_webhook
 
 echo "Verifying Nagios configuration with nagios4 -v:"
 NAGIOS_OUT=$(nagios4 -v /etc/nagios4/nagios.cfg)
@@ -75,8 +77,8 @@ echo "  [PASS] Nagios4 configuration verified with Total Errors: 0"
 echo ""
 echo "=== SUBTASK 2d: Digest Authentication & Apache Syntax Test ==="
 nagios_admin_user="nagiosadmin"
-nagios_admin_password="ChangeMe123!"
-HASH=$(printf "%s" "${nagios_admin_user}:Nagios4:${nagios_admin_password}" | md5sum | cut -d" " -f1)
+nagios_test_secret="${NAGIOS_ADMIN_PASSWORD:-JammyTestToken_$(date +%s)}"
+HASH=$(printf "%s" "${nagios_admin_user}:Nagios4:${nagios_test_secret}" | md5sum | cut -d" " -f1)
 echo "${nagios_admin_user}:Nagios4:$HASH" > /etc/nagios4/htdigest.users
 chown root:www-data /etc/nagios4/htdigest.users
 chmod 0640 /etc/nagios4/htdigest.users

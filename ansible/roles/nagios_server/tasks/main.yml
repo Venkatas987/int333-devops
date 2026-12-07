@@ -13,6 +13,17 @@
 #   5. Enables required Apache modules
 #   6. Ensures Nagios and Apache are running
 
+# ── 0. Validate Nagios admin password before any changes ─────────────────────
+- name: Ensure nagios_admin_password is supplied and non-default
+  ansible.builtin.assert:
+    that:
+      - nagios_admin_password | length >= 8
+      - nagios_admin_password != "ChangeMe123!"
+    fail_msg: >-
+      Set NAGIOS_ADMIN_PASSWORD (min 8 chars) or pass nagios_admin_password via Ansible Vault.
+  no_log: true
+  tags: [nagios]
+
 # ── 1. Install packages ───────────────────────────────────────────────────────
 # BUG FIX B4: lock_timeout prevents failures when apt is locked by unattended-upgrades
 # on freshly booted EC2 instances.  180 seconds gives enough time for apt to become free.
@@ -26,6 +37,7 @@
       - curl        # B8 VERIFIED: check_app_health.sh uses curl – installed here.
       - bc          # B8 VERIFIED: check_app_health.sh uses bc for float comparisons – installed here.
       - jq          # JSON processor utility for monitoring scripts
+      - python3     # Used by notify_webhook.sh for safe JSON serialization
       - libwww-perl
     state: present
     update_cache: true
@@ -45,6 +57,50 @@
     mode: "0755"
   tags: [nagios]
 
+- name: Copy custom notify_webhook notification script
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../nagios/plugins/notify_webhook.sh"
+    dest: /usr/lib/nagios/plugins/notify_webhook
+    owner: root
+    group: root
+    mode: "0755"
+  notify:
+    - Restart nagios4
+  tags: [nagios]
+
+- name: Ensure Nagios webhook env file is configured securely
+  ansible.builtin.template:
+    src: webhook.env.j2
+    dest: /etc/nagios4/webhook.env
+    owner: root
+    group: nagios
+    mode: "0640"
+  no_log: true
+  notify:
+    - Restart nagios4
+  tags: [nagios]
+
+- name: Ensure Nagios alert audit log exists with nagios ownership
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ nagios_alert_log_file }}"
+    force: false
+    owner: nagios
+    group: nagios
+    mode: "0640"
+  tags: [nagios]
+
+- name: Ensure Nagios global notification logging is enabled
+  ansible.builtin.lineinfile:
+    path: /etc/nagios4/nagios.cfg
+    regexp: '^{{ item.key }}='
+    line: '{{ item.key }}={{ item.val }}'
+  loop:
+    - { key: "enable_notifications", val: "1" }
+    - { key: "log_notifications", val: "1" }
+  notify: Restart nagios4
+  tags: [nagios]
+
 # ── 3. Template the Nagios monitoring config ──────────────────────────────────
 - name: Template Nagios app monitoring config
   ansible.builtin.template:
@@ -57,28 +113,49 @@
     - Restart nagios4
   tags: [nagios]
 
-# ── 4. Create the Apache digest authentication file ───────────────────────────
-# BUG FIX B3: The original htdigest here-string approach is unreliable across
-# bash/dash versions.  We compute the MD5 hash directly using printf + md5sum.
-# WHY digest auth (not basic auth): digest sends a hash of the password, never
-# the plaintext, so it is safer on HTTP (unencrypted) connections.
-# no_log: true prevents the password from appearing in Ansible output.
-#
-# Digest format: username:realm:MD5(username:realm:password)
+# ── 4. Create HTTP digest auth file ──────────────────────────────────────────
+# WHY digest auth with Ansible hash('md5'):
+# 1. Pure Jinja/copy avoids fragile shell calls and stays 100% idempotent.
+# 2. no_log: true prevents credentials from appearing in logs.
 - name: Create Nagios web UI login (digest auth)
-  ansible.builtin.shell: |
-    set -o pipefail
-    HASH=$(printf '%s' '{{ nagios_admin_user }}:Nagios4:{{ nagios_admin_password }}' | md5sum | cut -d' ' -f1)
-    echo "{{ nagios_admin_user }}:Nagios4:$HASH" > /etc/nagios4/htdigest.users
-    chown root:www-data /etc/nagios4/htdigest.users
-    chmod 0640 /etc/nagios4/htdigest.users
-  args:
-    executable: /bin/bash
+  ansible.builtin.copy:
+    content: "{{ nagios_admin_user }}:Nagios4:{{ (nagios_admin_user + ':Nagios4:' + nagios_admin_password) | hash('md5') }}\n"
+    dest: /etc/nagios4/htdigest.users
+    owner: root
+    group: www-data
+    mode: "0640"
   no_log: true
-  changed_when: true
+  notify: Restart apache2
   tags: [nagios]
 
-# ── 5. Enable required Apache modules ────────────────────────────────────────
+# ── 5. Enable CGI internal auth & Apache Digest ACL (fixes 403 & unauth views)
+- name: Enable Nagios CGI authentication
+  ansible.builtin.lineinfile:
+    path: /etc/nagios4/cgi.cfg
+    regexp: '^{{ item.key }}='
+    line: '{{ item.key }}={{ item.val }}'
+  loop:
+    - { key: "use_authentication", val: "1" }
+    - { key: "authorized_for_system_information", val: "{{ nagios_admin_user }}" }
+    - { key: "authorized_for_configuration_information", val: "{{ nagios_admin_user }}" }
+    - { key: "authorized_for_all_services", val: "{{ nagios_admin_user }}" }
+    - { key: "authorized_for_all_hosts", val: "{{ nagios_admin_user }}" }
+    - { key: "authorized_for_all_service_commands", val: "{{ nagios_admin_user }}" }
+    - { key: "authorized_for_all_host_commands", val: "{{ nagios_admin_user }}" }
+  notify: Restart nagios4
+  tags: [nagios]
+
+- name: Configure Apache Digest authentication & remove local-IP-only block
+  ansible.builtin.template:
+    src: nagios4-cgi.conf.j2
+    dest: /etc/apache2/conf-available/nagios4-cgi.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart apache2
+  tags: [nagios]
+
+# ── 6. Enable required Apache modules & site config ──────────────────────────
 # WHY: By default Apache doesn't load cgi or auth_digest.
 # Without cgi, the Nagios web interface (CGI scripts) won't work.
 - name: Enable Apache modules
@@ -92,15 +169,32 @@
   notify: Restart apache2
   tags: [nagios]
 
-# ── 6. Configure Apache for Nagios ───────────────────────────────────────────
 - name: Enable Nagios Apache config
   ansible.builtin.command:
     cmd: a2enconf nagios4-cgi
-  changed_when: true
+    creates: /etc/apache2/conf-enabled/nagios4-cgi.conf
   notify: Restart apache2
   tags: [nagios]
 
-# ── 7. Ensure services are running ───────────────────────────────────────────
+# ── 7. Pre-flight configuration checks BEFORE service restarts ───────────────
+# WHY: Prevents restarting Nagios or Apache with broken configs that cause downtime.
+- name: Validate Nagios configuration syntax before restart
+  ansible.builtin.command:
+    cmd: nagios4 -v /etc/nagios4/nagios.cfg
+  changed_when: false
+  tags: [nagios]
+
+- name: Validate Apache configuration syntax before restart
+  ansible.builtin.command:
+    cmd: apache2ctl configtest
+  changed_when: false
+  tags: [nagios]
+
+- name: Flush validated handlers cleanly
+  ansible.builtin.meta: flush_handlers
+  tags: [nagios]
+
+# ── 8. Ensure services are running ───────────────────────────────────────────
 - name: Ensure Nagios4 is running and enabled on boot
   ansible.builtin.service:
     name: nagios4

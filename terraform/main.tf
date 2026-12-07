@@ -107,7 +107,7 @@ resource "aws_security_group" "main" {
   # Even though the port is already public (0.0.0.0/0 below), keeping a self
   # rule means it still works if the public rule is later removed.
   ingress {
-    description = "App NodePort from within SG (monitor → app)"
+    description = "App NodePort from within SG (monitor to app)"
     from_port   = 30080
     to_port     = 30080
     protocol    = "tcp"

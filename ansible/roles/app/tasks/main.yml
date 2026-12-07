@@ -27,18 +27,22 @@
 #     -e ghcr_pull_user=myuser \
 #     -e @ghcr_secrets.yml    # Vault-encrypted file containing ghcr_pull_token
 - name: Create GHCR image pull secret (only if ghcr_pull_user is defined)
-  ansible.builtin.command:
+  ansible.builtin.shell:
     cmd: >
+      set -o pipefail &&
       k3s kubectl create secret docker-registry ghcr-pull
       --docker-server=ghcr.io
       --docker-username={{ ghcr_pull_user }}
       --docker-password={{ ghcr_pull_token }}
       --namespace={{ app_namespace }}
       --dry-run=client -o yaml | k3s kubectl apply -f -
+    executable: /bin/bash
+  register: app_ghcr_secret_result
   no_log: true
   when: ghcr_pull_user is defined and ghcr_pull_token is defined
-  changed_when: true
+  changed_when: "'created' in app_ghcr_secret_result.stdout or 'configured' in app_ghcr_secret_result.stdout"
   tags: [app]
+  # noqa: command-instead-of-module risky-shell-pipe
 
 # ── 2. Ensure /opt/k8s directory exists ──────────────────────────────────────
 - name: Create /opt/k8s directory for manifests
@@ -48,11 +52,50 @@
     mode: "0755"
   tags: [app]
 
-# ── 3. Copy Kubernetes manifests to the server ────────────────────────────────
-- name: Copy k8s manifests to /opt/k8s
+# ── 3. Copy Kubernetes manifests to the server & render exact Deployment ──────
+- name: Copy static Kubernetes manifests to /opt/k8s
   ansible.builtin.copy:
-    src: "{{ playbook_dir }}/../k8s/"
-    dest: /opt/k8s/
+    src: "{{ playbook_dir }}/../k8s/{{ item }}"
+    dest: "/opt/k8s/{{ item }}"
+    mode: "0644"
+  loop:
+    - hpa.yaml
+    - ingress.yaml
+  tags: [app]
+
+- name: Render Service manifest with NodePort {{ app_node_port }}
+  ansible.builtin.copy:
+    content: >-
+      {{
+        lookup('file', playbook_dir + '/../k8s/service.yaml')
+        | regex_replace('(?m)^(\\s*type:\\s*)\\S+.*$', '\\1NodePort')
+        | regex_replace('(?m)^(\\s*targetPort:\\s*\\S+.*)$', '\\1\n      nodePort: ' + (app_node_port | string))
+      }}
+    dest: /opt/k8s/service.yaml
+    mode: "0644"
+  tags: [app]
+
+- name: Resolve effective APP_VERSION string
+  ansible.builtin.set_fact:
+    app_resolved_version: >-
+      {{
+        app_version if (app_version | default('') | length > 0)
+        else (
+          ('sha256-' + app_image.split('@sha256:')[-1][:12]) if ('@sha256:' in app_image)
+          else (app_image.split(':')[-1] if (':' in app_image) else 'latest')
+        )
+      }}
+  tags: [app]
+
+- name: Render Deployment manifest with exact image and APP_VERSION
+  ansible.builtin.copy:
+    content: >-
+      {{
+        lookup('file', playbook_dir + '/../k8s/deployment.yaml')
+        | regex_replace('(?m)^(\\s*image:\\s*)\\S+.*$', '\\1' + app_image)
+        | regex_replace('(?ms)(-\\s*name:\\s*APP_VERSION\\s*\\n\\s*value:\\s*)(?:\"[^\"]*\"|\\S+)', '\\1\"' + app_resolved_version + '\"')
+      }}
+    dest: /opt/k8s/deployment.yaml
     mode: "0644"
   tags: [app]
 
@@ -67,79 +110,71 @@
     - "'already exists' not in app_ns_result.stderr"
   tags: [app]
 
-# ── 5. Apply Deployment and Service manifests ─────────────────────────────────
-- name: Apply Deployment manifest
-  ansible.builtin.command:
-    cmd: k3s kubectl apply -n {{ app_namespace }} -f /opt/k8s/deployment.yaml
-  changed_when: true
-  tags: [app]
-
+# ── 5. Apply Service and Deployment manifests atomically ──────────────────────
+# Updating image + APP_VERSION in deployment.yaml prior to apply creates a single
+# clean ReplicaSet revision so rollback (undo) returns directly to the prior release.
 - name: Apply Service manifest
   ansible.builtin.command:
     cmd: k3s kubectl apply -n {{ app_namespace }} -f /opt/k8s/service.yaml
-  changed_when: true
+  register: app_svc_apply_result
+  changed_when: "'created' in app_svc_apply_result.stdout or 'configured' in app_svc_apply_result.stdout"
   tags: [app]
 
-# ── 6. Update the container image ─────────────────────────────────────────────
-# WHY: `kubectl apply` alone won't change the image if the manifest still says :latest.
-# `kubectl set image` forces k8s to pull and run the new image.
-- name: Set the app image to {{ app_image }}
+- name: Apply Deployment manifest
   ansible.builtin.command:
-    cmd: >
-      k3s kubectl set image deployment/myapp
-      myapp={{ app_image }}
-      -n {{ app_namespace }}
-  changed_when: true
+    cmd: k3s kubectl apply -n {{ app_namespace }} -f /opt/k8s/deployment.yaml
+  register: app_deploy_apply_result
+  changed_when: "'created' in app_deploy_apply_result.stdout or 'configured' in app_deploy_apply_result.stdout"
   tags: [app]
 
-# ── 6b. Set application version environment variable ──────────────────────────
-# Updates the APP_VERSION environment variable on the deployment to match the image tag
-# so that the status dashboard displays the active deployed version tag.
-- name: Set APP_VERSION environment variable
-  ansible.builtin.command:
-    cmd: >
-      k3s kubectl set env deployment/myapp
-      APP_VERSION={{ app_image.split(':')[-1] }}
-      -n {{ app_namespace }}
-  changed_when: true
-  tags: [app]
-
-# ── 7. Patch Service to NodePort 30080 ────────────────────────────────────────
-# WHY: The service.yaml defines type ClusterIP (internal-only).
-# We patch it to NodePort so the app is reachable on port 30080 from outside
-# without needing a cloud load balancer.
-#
-# BUG FIX B8: The original JSON-patch used array index [0] which breaks if
-# the Service has more than one port entry.  The strategic merge-patch below
-# matches on the port name ("http") so it always targets the right port.
-# --type=merge is safer than --type=json for this use case.
-- name: Patch Service type to NodePort 30080 (merge-patch)
-  ansible.builtin.command:
-    cmd: >
-      k3s kubectl patch service myapp
-      -n {{ app_namespace }}
-      --type=merge
-      -p='{"spec":{"type":"NodePort","ports":[{"name":"http","port":80,"targetPort":3000,"nodePort":{{ app_node_port }}}]}}'
-  changed_when: true
-  tags: [app]
-
-# ── 8. Wait for rollout with automatic rollback on failure ────────────────────
-# WHY: If a bad image fails to start or health checks fail, the rollout times out.
-# The rescue block automatically triggers a rollout undo to restore the previous
-# working ReplicaSet, preventing prolonged downtime.
-- name: Monitor rollout and rollback on failure
+# ── 6. Wait for rollout + live HTTP smoke verify + auto-rollback on failure ───
+# WHY: If a bad image fails to start, health checks fail, or the running app reports
+# a stale/wrong APP_VERSION, the rescue block automatically triggers `kubectl rollout undo`
+# and waits for the previous working ReplicaSet to stabilize.
+- name: Monitor rollout, verify live HTTP health/version, and rollback on failure
   tags: [app]
   block:
     - name: Wait for Deployment rollout to complete
       ansible.builtin.command:
         cmd: k3s kubectl rollout status deployment/myapp -n {{ app_namespace }} --timeout=180s
       changed_when: false
+
+    - name: Verify live /healthz endpoint responds HTTP 200 ok
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ app_node_port }}/healthz"
+        return_content: true
+        timeout: 10
+      register: app_health_check
+      retries: 6
+      delay: 3
+      until: >-
+        app_health_check.status == 200 and
+        (app_health_check.json.status | default('')) == 'ok'
+
+    - name: Verify live /api/status reports expected APP_VERSION
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ app_node_port }}/api/status"
+        return_content: true
+        timeout: 10
+      register: app_status_check
+      retries: 6
+      delay: 3
+      until: >-
+        app_status_check.status == 200 and
+        (app_status_check.json.version | default('')) == app_resolved_version
   rescue:
     - name: Roll back Deployment to previous ReplicaSet
       ansible.builtin.command:
         cmd: k3s kubectl rollout undo deployment/myapp -n {{ app_namespace }}
       changed_when: true
 
+    - name: Wait for rolled-back Deployment to stabilize
+      ansible.builtin.command:
+        cmd: k3s kubectl rollout status deployment/myapp -n {{ app_namespace }} --timeout=180s
+      changed_when: false
+
     - name: Fail playbook with descriptive rollout failure
       ansible.builtin.fail:
-        msg: "Deployment rollout failed within timeout. Rollback completed via 'kubectl rollout undo'."
+        msg: >-
+          Deployment rollout or live HTTP verification failed (expected APP_VERSION={{ app_resolved_version }}).
+          Rollback completed and stabilized via 'kubectl rollout undo'.

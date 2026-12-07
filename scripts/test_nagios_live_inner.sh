@@ -9,7 +9,8 @@ apt-get install -y -qq nagios4 monitoring-plugins monitoring-plugins-standard cu
 echo "=== 2. Installing custom health check plugin ==="
 mkdir -p /usr/lib/nagios/plugins
 cp /repo/nagios/plugins/check_app_health.sh /usr/lib/nagios/plugins/check_app_health
-chmod 0755 /usr/lib/nagios/plugins/check_app_health
+cp /repo/nagios/plugins/notify_webhook.sh /usr/lib/nagios/plugins/notify_webhook
+chmod 0755 /usr/lib/nagios/plugins/check_app_health /usr/lib/nagios/plugins/notify_webhook
 
 echo "=== 3. Starting mock HTTP server on 127.0.0.1:3000 ==="
 cat << 'PYEOF' > /tmp/mock_app.py
@@ -52,6 +53,7 @@ with open("/repo/ansible/roles/nagios_server/templates/app.cfg.j2") as f:
 # Replace variables with local test values
 cfg = cfg.replace("{{ hostvars[groups['app'][0]]['private_ip'] }}", "127.0.0.1")
 cfg = cfg.replace("{{ app_node_port }}", "3000")
+cfg = cfg.replace("{{ env_name | default('staging') }}", "staging")
 
 # Lower check interval for fast test turnaround
 cfg = cfg.replace("check_interval          5", "check_interval          1")
@@ -78,7 +80,7 @@ chown -R nagios:nagios /var/run/nagios4 /var/lib/nagios4 /var/log/nagios4 /var/c
 nagios4 -d /etc/nagios4/nagios.cfg
 sleep 2
 
-ps aux | grep nagios4
+pgrep -af nagios4 || true
 
 cat << 'PYEOF' > /tmp/parse_status.py
 import sys

@@ -18,6 +18,13 @@ npm-debug.log*
 .terraform/
 .terraform.lock.hcl
 
+# Secrets / Private Keys – never commit
+*.pem
+id_rsa
+id_rsa.pub
+id_ed25519
+id_ed25519.pub
+
 # Terraform variable overrides – contains YOUR IP and key paths, never commit
 terraform/terraform.tfvars
 
@@ -27,10 +34,12 @@ ansible/inventory/hosts.ini
 # Ansible retry files
 *.retry
 
-# Editor / OS
+# Editor / OS / Local Showcase Media
 .DS_Store
 Thumbs.db
 .idea/
 .vscode/
+.cursor/
+linkedin_showcase/
 *.swp
 *.exe

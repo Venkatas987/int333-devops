@@ -19,14 +19,16 @@
 |  +--- ci-cd.yml ------------------------------------------------------+   |
 |  |  [test]  npm ci -> node --test                                     |   |
 |  |     | (only on push, not PR)                                       |   |
-|  |  [build] docker buildx -> push to GHCR -> Trivy scan               |   |
+|  |  [build] docker buildx -> GHCR digest -> Trivy scan + app_version |   |
 |  |     | (main branch)        | (tag v*.*.*)                          |   |
 |  |  [deploy-staging]    [deploy-production]                           |   |
-|  |  (Gated: run only when vars.ENABLE_K8S_DEPLOY == 'true')           |   |
+|  |  (Gated: SSH-to-k3s without port 6443 OR KUBE_CONFIG_B64;          |   |
+|  |   verifies rollout + /healthz + /api/status; auto rollout undo)    |   |
 |  +--------------------------------------------------------------------+   |
 |                                                                            |
 |  +--- infra.yml ------------------------------------------------------+   |
-|  |  terraform fmt+validate, ansible-lint, puppet-lint, shellcheck     |   |
+|  |  terraform validate+trivy, ansible-lint, puppet-lint,              |   |
+|  |  kubeconform (strict k8s/), shellcheck + CD rollback sim tests     |   |
 |  +--------------------------------------------------------------------+   |
 |                                                                            |
 |  +--- security.yml (separate security workflow) ----------------------+   |
@@ -63,8 +65,8 @@
 |  |    HPA (2-6 pods)       |      |      HTTP /healthz (30080)       |     |
 |  |                         |      |      Response time plugin        |     |
 |  |  Rollback:              |      |    Web UI: /nagios4              |     |
-|  |    Ansible block/rescue |      |                                  |     |
-|  |    undoes failed rollout|      |                                  |     |
+|  |    Ansible block/rescue |      |    Alerts: notify_webhook.sh     |     |
+|  |    undoes failed rollout|      |      -> webhook + alerts.jsonl   |     |
 |  +-------------------------+      +----------------------------------+     |
 |                                                                            |
 |  Puppet (masterless via Ansible in the servers; master-agent is lab):      |
@@ -95,10 +97,10 @@ Suppose you fix a bug in `server.js` and push to GitHub. Here is exactly what ha
 | 5 | Docker Buildx builds the image in two stages (builder -> runtime). Only changed layers are rebuilt (cache) | Docker |
 | 6 | The image is pushed to GHCR tagged as `sha-<short-hash>` and `latest` | GHCR |
 | 7 | Trivy scans the pushed image for known CVEs. If CRITICAL or HIGH CVEs are found -> build fails | Trivy |
-| 8 | **Deployment & Rollback**: Ansible is the primary deployer. Alternatively, if `vars.ENABLE_K8S_DEPLOY == 'true'`, the gated **deploy-staging** job runs `kubectl set image` | Ansible / kubectl |
-| 9 | Kubernetes (k3s) does a **rolling update**: starts one new pod -> waits for readiness probe -> terminates one old pod | k3s |
-| 10 | **Rollback**: Handled via Ansible rescue block (`k3s kubectl rollout undo deployment/myapp -n <ns>`) and in GitHub Actions via `kubectl rollout undo` on failure | Ansible / kubectl |
-| 11 | Nagios's 5-minute check cycle hits `/healthz` on the new pod using the VPC private IP. If OK -> green dashboard | Nagios |
+| 8 | **Deployment & Health Verification**: Ansible (`roles/app`) or gated GitHub Actions CD (`scripts/ci_deploy.sh` -> `scripts/k8s_deploy_and_verify.sh` over SSH without exposing port `6443`, or `KUBE_CONFIG_B64`) deploys by immutable image digest, sets `APP_VERSION`, preserves `NodePort 30080`, and verifies HTTP `/healthz` + `/api/status` version | Ansible / GitHub Actions |
+| 9 | **Rolling Update**: Kubernetes (k3s) starts one new pod -> runs `preStop` sleep + graceful `SIGTERM` `503` drain -> waits for readiness probe -> terminates old pod | k3s |
+| 10 | **Rollback**: On rollout timeout or live HTTP/version verification failure, both Ansible (`block`/`rescue`) and `scripts/k8s_deploy_and_verify.sh` run `kubectl rollout undo deployment/myapp` and verify the restored revision stabilizes | Ansible / kubectl |
+| 11 | **Monitoring & Alerting**: Nagios checks `/healthz` and plugins over VPC private IP. On hard CRITICAL or RECOVERY states, `webhook_oncall` triggers `notify_webhook.sh`, posting to HTTPS webhook (`webhook.env`) and appending to `/var/log/nagios4/alerts.jsonl` | Nagios / Webhook |
 | 12 | **Puppet**: runs masterless via Ansible and a 30-minute cron job. If `/etc/motd` is manually altered, Puppet restores it (drift correction) | Puppet |
 | 13 | You push `git tag v1.0.0 && git push --tags` -> **deploy-production** fires (gated by `ENABLE_K8S_DEPLOY` and GitHub environment approval) | GitHub Actions |
 
@@ -119,7 +121,7 @@ Suppose you fix a bug in `server.js` and push to GitHub. Here is exactly what ha
 | **Terraform** | Creates AWS infrastructure as code, reproducibly | Clicking in the AWS console creates snowflake servers that cannot be recreated |
 | **Ansible** | Configures servers idempotently with rollback rescue blocks | Manually SSHing and running commands; servers diverge over time |
 | **Puppet** | Enforces baseline config (masterless on servers, master-agent in lab) | Configuration drift - one admin changes something, nobody notices until it breaks |
-| **Nagios** | Continuously monitors host/service health via internal private IP | You find out the app is down when a user tweets about it |
+| **Nagios** | Continuously monitors host/service health via internal private IP and fires CRITICAL/RECOVERY webhook alerts | You find out the app is down when a user tweets about it |
 | **Custom Nagios plugin** | Validates JSON body + measures response time | Standard `check_http` only checks status codes, not app-level health |
 
 ---

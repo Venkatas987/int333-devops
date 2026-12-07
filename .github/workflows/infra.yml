@@ -165,7 +165,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y shellcheck
 
       - name: Run shellcheck on Nagios plugins and CD scripts
-        run: shellcheck nagios/plugins/check_app_health.sh nagios/plugins/notify_webhook.sh scripts/k8s_deploy_and_verify.sh scripts/ci_deploy.sh scripts/test_cd_rollback.sh scripts/test_nagios_alerts.sh
+        run: shellcheck nagios/plugins/check_app_health.sh nagios/plugins/notify_webhook.sh scripts/k8s_deploy_and_verify.sh scripts/ci_deploy.sh scripts/ssm_deploy.sh scripts/test_cd_rollback.sh scripts/test_nagios_alerts.sh
 
       - name: Run CD rollout and rollback simulation tests
         run: bash scripts/test_cd_rollback.sh

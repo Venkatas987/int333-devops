@@ -33,3 +33,13 @@ output "ssh_monitor" {
   description = "SSH command to connect to the monitor server."
   value       = "ssh ubuntu@${module.monitor.public_ip}"
 }
+
+output "app_instance_id" {
+  description = "EC2 instance ID of the app server (used for GitHub secret APP_INSTANCE_ID in SSM CD)."
+  value       = module.app.id
+}
+
+output "github_cd_ssm_role_arn" {
+  description = "IAM Role ARN for GitHub Actions OIDC staging deployment via AWS SSM (when enable_ssm_oidc_cd = true)."
+  value       = var.enable_ssm_oidc_cd ? aws_iam_role.github_cd_ssm[0].arn : null
+}

@@ -152,12 +152,13 @@ resource "aws_security_group" "main" {
 module "app" {
   source = "./modules/ec2"
 
-  name              = "${var.project}-${local.env}-app"
-  ami_id            = data.aws_ami.ubuntu.id
-  instance_type     = var.instance_type
-  key_name          = aws_key_pair.this.key_name
-  security_group_id = aws_security_group.main.id
-  role              = "app"
+  name                 = "${var.project}-${local.env}-app"
+  ami_id               = data.aws_ami.ubuntu.id
+  instance_type        = var.instance_type
+  key_name             = aws_key_pair.this.key_name
+  security_group_id    = aws_security_group.main.id
+  iam_instance_profile = var.enable_ssm_oidc_cd ? aws_iam_instance_profile.app_ssm[0].name : ""
+  role                 = "app"
 }
 
 # ── Monitor Server ────────────────────────────────────────────────────────────

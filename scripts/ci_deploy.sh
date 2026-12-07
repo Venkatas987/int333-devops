@@ -2,8 +2,9 @@
 # scripts/ci_deploy.sh
 # Unified CI/CD deployment dispatcher for staging and production jobs.
 # Supports:
-#   1. SSH -> EC2/k3s mode (SSH_PRIVATE_KEY + SSH_HOST): keeps Kubernetes API 6443 private.
-#   2. Direct Kubeconfig mode (KUBE_CONFIG_B64): works over VPN/tunnel or self-hosted runners.
+#   1. AWS SSM Run Command (SSM_APP_INSTANCE_ID + AWS OIDC credentials): zero open inbound SSH/6443.
+#   2. SSH -> EC2/k3s mode (SSH_PRIVATE_KEY + SSH_HOST): keeps Kubernetes API 6443 private.
+#   3. Direct Kubeconfig mode (KUBE_CONFIG_B64): works over VPN/tunnel or self-hosted runners.
 
 set -euo pipefail
 
@@ -12,6 +13,8 @@ IMAGE_REF="${IMAGE_REF:-}"
 APP_VERSION="${APP_VERSION:-}"
 APP_NODE_PORT="${APP_NODE_PORT:-30080}"
 SMOKE_URL="${SMOKE_URL:-}"
+SSM_APP_INSTANCE_ID="${SSM_APP_INSTANCE_ID:-}"
+AWS_REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-eu-north-1}}"
 SSH_HOST="${SSH_HOST:-}"
 SSH_USER="${SSH_USER:-ubuntu}"
 SSH_PRIVATE_KEY="${SSH_PRIVATE_KEY:-}"
@@ -26,6 +29,12 @@ fi
 umask 077
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
+
+if [ -n "$SSM_APP_INSTANCE_ID" ]; then
+  export DEPLOY_NAMESPACE IMAGE_REF APP_VERSION APP_NODE_PORT SMOKE_URL SSM_APP_INSTANCE_ID AWS_REGION
+  bash scripts/ssm_deploy.sh
+  exit $?
+fi
 
 if [ -n "$SSH_PRIVATE_KEY" ] && [ -n "$SSH_HOST" ]; then
   echo "=== Deploying via SSH to ${SSH_USER}@${SSH_HOST} (port 6443 stays closed) ==="
@@ -105,7 +114,8 @@ if [ -n "$KUBE_CONFIG_B64" ]; then
     CMD_ARGS+=(-u "$SMOKE_URL")
   fi
   bash scripts/k8s_deploy_and_verify.sh "${CMD_ARGS[@]}"
+  exit 0
 fi
 
-echo "Error: Set either SSH secrets (APP_HOST + SSH_PRIVATE_KEY) or KUBE_CONFIG_B64 to enable CD deployment." >&2
+echo "Error: Set SSM_APP_INSTANCE_ID, SSH secrets (APP_HOST + SSH_PRIVATE_KEY), or KUBE_CONFIG_B64 to enable CD deployment." >&2
 exit 1

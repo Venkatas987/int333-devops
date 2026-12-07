@@ -364,7 +364,7 @@ sudo /opt/puppetlabs/bin/puppet agent -t
 The master and agent must resolve each other by name (edit `/etc/hosts`) and reach TCP 8140.
 
 What Puppet manages (`puppet/modules/baseline`): packages, `chrony` service, a `deploy` user, and `/etc/motd`
-generated from an ERB template using Facter facts and the custom function `baseline::env_label`.
+generated from an EPP template (`motd.epp`) using Facter facts and the custom function `baseline::env_label`.
 
 Demonstrate drift correction: `sudo rm /etc/motd` then run `puppet agent -t`; the file returns.
 

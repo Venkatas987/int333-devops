@@ -67,6 +67,7 @@ port = shlex.quote(os.environ["APP_NODE_PORT"])
 b64 = shlex.quote(os.environ["PAYLOAD_B64"])
 
 script = "\n".join([
+    "#!/usr/bin/env bash",
     "set -euo pipefail",
     "export PATH=\"/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}\"",
     "WORK_DIR=$(mktemp -d /tmp/int333-ssm-XXXXXX)",

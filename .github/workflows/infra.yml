@@ -24,6 +24,7 @@ on:
       - "k8s/**"
       - "scripts/k8s_deploy_and_verify.sh"
       - "scripts/ci_deploy.sh"
+      - "scripts/ssm_deploy.sh"
       - "scripts/test_cd_rollback.sh"
       - "scripts/test_nagios_alerts.sh"
       - ".github/workflows/infra.yml"
@@ -36,6 +37,7 @@ on:
       - "k8s/**"
       - "scripts/k8s_deploy_and_verify.sh"
       - "scripts/ci_deploy.sh"
+      - "scripts/ssm_deploy.sh"
       - "scripts/test_cd_rollback.sh"
       - "scripts/test_nagios_alerts.sh"
 

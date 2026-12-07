@@ -324,7 +324,7 @@ if "send-command" in args:
     assert params_arg.startswith("file://")
     params = json.load(open(params_arg[7:]))
     cmds = params["commands"]
-    assert len(cmds) == 1 and "k8s_deploy_and_verify.sh" in cmds[0]
+    assert len(cmds) == 1 and cmds[0].startswith("#!/usr/bin/env bash\nset -euo pipefail") and "k8s_deploy_and_verify.sh" in cmds[0]
     with open(state_file, "w") as f:
         json.dump({"cmd": cmds[0], "mode": os.environ.get("MOCK_SSM_MODE", "success")}, f)
     print("ssm-cmd-0001")

@@ -114,6 +114,7 @@ if [ -n "$KUBE_CONFIG_B64" ]; then
     CMD_ARGS+=(-u "$SMOKE_URL")
   fi
   bash scripts/k8s_deploy_and_verify.sh "${CMD_ARGS[@]}"
+  exit $?
 fi
 
 echo "Error: Set SSM_APP_INSTANCE_ID, SSH secrets (APP_HOST + SSH_PRIVATE_KEY), or KUBE_CONFIG_B64 to enable CD deployment." >&2

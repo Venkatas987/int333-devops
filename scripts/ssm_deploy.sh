@@ -68,6 +68,7 @@ b64 = shlex.quote(os.environ["PAYLOAD_B64"])
 
 script = "\n".join([
     "set -euo pipefail",
+    "export PATH=\"/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}\"",
     "WORK_DIR=$(mktemp -d /tmp/int333-ssm-XXXXXX)",
     "trap 'rm -rf \"$WORK_DIR\"' EXIT",
     f"printf '%s' {b64} | base64 -d | tar -xzf - -C \"$WORK_DIR\"",

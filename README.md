@@ -73,8 +73,9 @@ Understanding what is automated versus manual is essential for technical intervi
 | **Configuration Drift Correction** | Automated | Masterless Puppet runs every 30 minutes via root cron on both EC2 servers |
 | **Continuous Health & Latency Monitoring**| Automated | Nagios Core polling HTTP `/healthz`, latency, SSH, and ICMP ping every 5 min |
 | **Kubernetes Deployment Auto-Rollback** | Automated | Ansible `block`/`rescue` triggers `k3s kubectl rollout undo` on rollout failure |
-| **AWS Infrastructure Provisioning** | Manual | Executed manually from operator laptop using `terraform apply` |
-| **Server Configuration & App Deployment** | Manual | Executed manually from operator laptop using `ansible-playbook site.yml` |
+| **Application & Infrastructure CD** | Manual / Gated | `deploy-staging` & `deploy-production` in `ci-cd.yml` are gated/disabled until a non-`0.0.0.0/0` network path (e.g., AWS SSM + OIDC) is configured; live staging rollouts are executed securely from operator WSL via Ansible (`site.yml --tags app`) & `k8s_deploy_and_verify.sh` using the GHCR `@sha256` digest |
+| **AWS Infrastructure Provisioning** | Manual | Executed manually from operator WSL using `terraform apply` (preserving `staging` workspace state) |
+| **Server Configuration** | Manual trigger | Executed securely from operator WSL using `ansible-playbook -i inventory/hosts.ini site.yml` (port `22` scoped solely to operator `/32`) |
 
 ---
 
@@ -514,12 +515,14 @@ If you are an AI agent (e.g. Antigravity) working on this repository, follow the
 
 **Acceptance criteria:** every check in section 7 that can run without cloud resources passes; documentation matches the code.
 
-**Known limitations to be aware of**
-- **Not yet tested end-to-end**: The systemd path of Puppet's chrony service, k3s installation and the full `site.yml` run on real EC2 were only verified in pieces/components (due to strict local test safety rules prohibiting cloud provisioning).
-- `k8s/ingress.yaml` assumes an nginx ingress controller; k3s ships Traefik. The Ansible role skips ingress and uses a NodePort.
-- The `deploy-*` jobs in `ci-cd.yml` require SSH access (`ENABLE_SSH_DEPLOY=true`, `APP_HOST`, `SSH_PRIVATE_KEY`) or tunnel/runner kubeconfig access (`ENABLE_K8S_DEPLOY=true`, `KUBE_CONFIG_B64`).
-- Nagios HTTP digest authentication is generated idempotently via Ansible `hash('md5')` + `copy` (`no_log: true`) and requires `NAGIOS_ADMIN_PASSWORD` (min 8 chars, non-default) via environment variable or Ansible Vault.
-- Single-node k3s is for demonstration, not high availability.
+**Current verified pipeline state (`main@ff8c083` — 2026-12-07):**
+- **Verified Live on AWS `eu-north-1` (`staging`):** Terraform in-place SG sync (`0` add / `1` change / `0` destroy, `6443` closed, `22`/`80` scoped to current operator `/32`), full Ansible `site.yml` run, k3s `2/2` Ready pods pinned to GHCR digest `sha256:fefa2826361916d5a0748705658723b19abd2853507f6d549f530c7d29e87e3f` (`sha-ff8c083`), `47/47` HTTP `200` zero-downtime rolling update, simulated `ImagePullBackOff` auto-rollback + recovery, Puppet `8.10.0` `/etc/motd` drift restoration (`RC1=0` → `RC2=2` → `RC3=0`), Apache Digest UI (`/nagios4`, `401` unauth / `200` auth), and live Nagios Core `CRITICAL`, `RECOVERY (OK)`, `HOST DOWN`, and `HOST UP` alerts logged to `/var/log/nagios4/alerts.jsonl`.
+- **Known remaining limitations:**
+  - GitHub Actions `deploy-staging` & `deploy-production` jobs remain disabled (`skipped`, `ENABLE_SSH_DEPLOY` unset) because SSH port `22` stays closed to dynamic GitHub runner IPs and `0.0.0.0/0`; **AWS SSM + GitHub OIDC** is recommended (see [docs/AWS_RUNBOOK.md](docs/AWS_RUNBOOK.md#5-secure-automated-cd-evaluation--aws-cost-protection)) and awaits approval.
+  - External Slack/Discord webhook delivery (`NAGIOS_WEBHOOK_URL`) is disabled (`local_log_only` JSONL mode active) until a webhook URL is provided; webhook delivery was verified against local HTTP mock endpoints and Nagios 4 daemon (`27` JSONL entries).
+  - `k8s/ingress.yaml` assumes an nginx ingress controller; k3s ships Traefik, so staging uses `NodePort 30080` over single-node k3s (demonstration scale, not multi-node HA).
+  - AWS region variable defaults to `ap-south-1` in `terraform/variables.tf` while live staging operates in `eu-north-1` via git-ignored `terraform.tfvars`.
+  - Puppet systemd service startup (`chrony`) ran cleanly on real AWS EC2 Ubuntu 22.04 instances, while container-based CI tests exercise manifest syntax/idempotency without systemd PID 1.
 
 ---
 
@@ -552,6 +555,6 @@ To showcase this project effectively to recruiters and interviewers, collect and
 ## License
 MIT
 
-## Live Demo
+## Live Staging Environment (`eu-north-1`)
 
-Live demo taken down to avoid cost; see [docs/screenshots/](docs/screenshots/).
+Live staging verification completed on `eu-north-1` (`devops-proj-staging-app` `t3.small`, `devops-proj-staging-monitor` `t3.micro`; latest `main@ff8c083` GHCR digest `sha256:fefa2826361916d5a0748705658723b19abd2853507f6d549f530c7d29e87e3f`); see [docs/screenshots/](docs/screenshots/) and [docs/AWS_RUNBOOK.md](docs/AWS_RUNBOOK.md) for cost protection and post-demo teardown steps.

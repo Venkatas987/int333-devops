@@ -40,12 +40,13 @@
                               |
               terraform apply | (one-time / when infra changes)
                               v
-+------------ AWS ap-south-1 ------------------------------------------------+
++------------ AWS eu-north-1 (live staging) / configurable region ----------+
 |                                                                            |
 |  Security Group:                                                           |
 |    22, 80  -> your IP only (var.my_ip_cidr)                                 |
 |    30080   -> public (app web traffic)                                      |
 |    22, ICMP ping, 30080 -> internal within SG (self=true)                   |
+|    6443    -> CLOSED to public internet (SSH-tunnel / local-exec only)     |
 |    Egress  -> 0.0.0.0/0 (all outbound for apt, GHCR, GitHub)                |
 |                                                                            |
 |  +-------------------------+      +----------------------------------+     |
@@ -78,8 +79,8 @@
 > [!NOTE]
 > **EC2 Hostnames & Puppet Environment Classification**: Default AWS EC2 instances initialize with generic private DNS hostnames (e.g. `ip-10-0-1-23`). Puppet's `site.pp` matches node definitions by hostname regex (`node /^app/`), and our custom Ruby function `baseline::env_label` classifies nodes into `PRODUCTION`, `STAGING`, or `DEVELOPMENT` based on hostname patterns: hostnames containing `prod` map to `PRODUCTION`, hostnames containing `staging` map to `STAGING`, hostnames containing `dev` map to `DEVELOPMENT`, role-prefixed hostnames without an environment tag (`app1`, `monitor1`) default to `STAGING`, and anything else (including EC2 `ip-*` names) falls back to `DEVELOPMENT`. To ensure deterministic role assignment and correct environment labels, the Ansible `common` role explicitly configures the system hostname to `app-<env>-1` or `monitor-<env>-1` via `ansible.builtin.hostname` before Puppet runs.
 
-> [!IMPORTANT]
-> **Not yet tested end-to-end**: The systemd service path of Puppet's chrony management (verified via mock/noop on containers without systemd init), the automated single-node k3s installation script, and the full continuous `site.yml` Ansible playbook run on live AWS EC2 instances have been verified component-by-component in isolated Ubuntu 22.04 container tests, syntax checks, and dry-runs, but have not yet been executed end-to-end against live AWS cloud hardware in this sandbox environment.
+> [!NOTE]
+> **Live Integration & Automated CD Boundary**: On **2026-12-07** (`main@ff8c083`), every pipeline layer was verified live against AWS `eu-north-1` (`devops-proj-staging-app` `t3.small`, `devops-proj-staging-monitor` `t3.micro`): Terraform in-place SG update (`0` add, `1` change, `0` destroy), full Ansible `site.yml`, `2/2` k3s pods running GHCR digest `@sha256:fefa2826...`, `47/47` zero-downtime rolling update, simulated `ImagePullBackOff` rollback + recovery, Puppet `8.10.0` `/etc/motd` drift restoration, and live Nagios Core `CRITICAL`/`RECOVERY`/`HOST DOWN`/`HOST UP` notifications logging to `/var/log/nagios4/alerts.jsonl`. GitHub Actions CI (`ci-cd.yml` test/build/Trivy/GHCR, `infra.yml`, `security.yml` CodeQL/Gitleaks) is fully automated, while `Deploy → Staging` and `Deploy → Production` remain intentionally disabled (`skipped`) until a private VPC/OIDC delivery channel (recommended: **AWS SSM + GitHub OIDC**) is approved so TCP `22` never opens to `0.0.0.0/0` or dynamic runner IPs.
 
 ---
 

@@ -9,7 +9,7 @@ This runbook describes the staged deployment process for the INT333 DevOps platf
 Deploying the full infrastructure in discrete, tagged stages provides clear isolation of failures and avoids monolithic, hard-to-debug runs.
 
 ### Prerequisites
-- AWS CLI credentials configured or passed via environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION="ap-south-1"`).
+- AWS CLI credentials configured or passed via environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`). Note: `terraform/variables.tf` defaults `region` to `"ap-south-1"`, while the live staging environment operates in `"eu-north-1"` configured via git-ignored `terraform/terraform.tfvars` (`staging` workspace).
 - SSH keypair generated at `~/.ssh/id_rsa` and `~/.ssh/id_rsa.pub`.
 - `terraform.tfvars` configured with your public IP CIDR:
   ```hcl
@@ -146,3 +146,35 @@ rm -f ansible/inventory/hosts.ini
 | **Terraform: "no file exists at ~/.ssh/id_rsa.pub"** | Local SSH public key has not been generated before running Terraform. | `ls -la ~/.ssh/id_rsa.pub` | Generate standard RSA keypair: `ssh-keygen -t rsa -b 4096 -f ~/.ssh/id_rsa -N ""`. |
 | **AWS vCPU / Instance Quota Error (`VcpuLimitExceeded`)** | AWS account default limit on running On-Demand `t3.small` / `t3.micro` instances in region. | `aws service-quotas get-service-quota ...` | Request quota increase in AWS Service Quotas console, or switch `aws_region` to an alternate supported region (e.g. `ap-south-1`, `eu-west-1`). |
 | **IP Address Changed on EC2 instance** | EC2 instance was stopped and restarted, allocating a new public IPv4. | `aws ec2 describe-instances --query 'Reservations[*].Instances[*].[InstanceId,PublicIpAddress,PrivateIpAddress]'` | Re-run `terraform refresh` to update state and regenerate `ansible/inventory/hosts.ini`. Note: Private VPC IPs do NOT change across reboots; internal Nagios checks remain unaffected. |
+
+---
+
+## 5. Secure Automated CD Evaluation & AWS Cost Protection
+
+### Automated GitHub-to-AWS CD Comparison (Without Exposing SSH `0.0.0.0/0` or Port `6443`)
+
+| Option | Security Posture | Additional AWS Cost | Complexity | Reliability | Verdict |
+|---|---|---|---|---|---|
+| **1. AWS SSM Run Command + GitHub OIDC** | **Highest** — zero inbound port `22` or `6443`; short-lived OIDC IAM tokens; no SSH private keys stored in GitHub | **$0** (SSM Standard Tier free) | Low–Medium (attach `AmazonSSMManagedInstanceCore` instance profile + OIDC IAM trust role) | High (no runner IP drift; full CloudTrail/SSM command audit) | **Recommended** for this public repo (pending approval to modify IAM) |
+| **2. Self-Hosted Runner in VPC** (`mon1` `t3.micro` → `app1` private IP) | Medium — zero public `22`/`6443`, relies on SG `self=true`; requires strict environment isolation on public repos | **$0** on existing `mon1` | Low (register runner strictly scoped to protected `staging` env) | Medium (`mon1` `t3.micro` has ~914 MB RAM alongside Nagios/Apache/Puppet — keep builds on `ubuntu-latest`) | Viable fallback if runner restricted strictly to post-merge deploy job |
+| **3. Existing SSH CD (`scripts/ci_deploy.sh`)** | High when host/IP restricted (`SSH_KNOWN_HOSTS` strict check, `6443` closed); unsuitable for dynamic GitHub-hosted runner IPs without `0.0.0.0/0` or VPN/bastion | **$0** | Already implemented & tested | Low with dynamic hosted-runner IPs unless tunneled | Keep `ENABLE_SSH_DEPLOY` disabled until Bastion/VPN or Option 1 is adopted |
+
+### Webhook Status (`NAGIOS_WEBHOOK_URL`)
+
+- External Slack/Discord webhooks remain intentionally **disabled** (`NAGIOS_WEBHOOK_URL=` empty in `/etc/nagios4/webhook.env`, `0640 root:nagios`).
+- `notify_webhook` writes structured audit events cleanly to `/var/log/nagios4/alerts.jsonl` (`delivery: "local_log_only"`). To enable external alerting later without modifying code, set `NAGIOS_WEBHOOK_URL` in `/etc/nagios4/webhook.env` (via Ansible Vault/env) and restart `nagios4`.
+
+### AWS Cost Protection & Post-Presentation Savings
+
+- **Billing & Credit Risk Note:** Promotional credits only cover eligible usage up to their remaining balance and expiration date. Never assume an absent/unverified payment method prevents additional charges or billing accrual once remaining credits (`~$11.62` estimate) are exhausted.
+- **Configured `eu-north-1` Workloads:** `devops-proj-staging-app` (`t3.small`, `20 GiB gp3`) + `devops-proj-staging-monitor` (`t3.micro`, `20 GiB gp3`); `puppet-master` (`t3.micro`, `8 GiB gp3`) is unrelated pre-existing infrastructure (`do not modify`). (Note: IAM `user/Kavish` currently lacks `ce:GetCostAndUsage` and `budgets:ViewBudget`; configure budgets from the AWS Billing/root account or after granting Billing permissions.)
+- **Recommended AWS Budgets Alerts:** Create **3 cost alerts** at **$5**, **$10**, and **$15** (Actual + Forecasted thresholds, notifying email) so spend is caught before exhausting remaining promotional credits.
+- **After Presentation Cost-Saving Commands (DO NOT run before demo):**
+  - **Pause compute (~80% savings, keeps EBS & private IPs intact; public IPs will rotate on restart):**
+    ```bash
+    aws ec2 stop-instances --region eu-north-1 --instance-ids i-0160631a8f1ca8f4e i-0813910be27aad71e
+    ```
+  - **Full project teardown (`$0` ongoing project EC2/EBS charges; leaves unrelated `puppet-master` untouched):**
+    ```bash
+    cd ~/int333_check/terraform && terraform workspace select staging && terraform destroy
+    ```
